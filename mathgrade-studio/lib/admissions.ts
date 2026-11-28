@@ -100,6 +100,24 @@ function round(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
+/** Keep a nonzero difference visible when two-decimal rounding would erase it. */
+export function formatScoreGap(score: number, reference: number): string {
+  if (score === reference) return "0";
+  const difference = score - reference;
+  const sign = difference > 0 ? "+" : "-";
+  const rounded = Math.abs(round(difference));
+  if (rounded > 0) return `${sign}${rounded}`;
+  const precision = (value: number) => {
+    const [coefficient, exponent = "0"] = value.toString().split("e");
+    return Math.max(0, (coefficient.split(".")[1]?.length ?? 0) - Number(exponent));
+  };
+  const places = Math.min(100, Math.max(precision(score), precision(reference)));
+  const precise = Math.abs(difference).toFixed(places);
+  const magnitude = Number(precise) === 0 ? Math.abs(difference).toString()
+    : precise.replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
+  return `${sign}${magnitude}`;
+}
+
 /** The caller supplies completed, eligible essay scores. A source URL records provenance, not verification. */
 export function comparePastCutoffs(
   studentScores: readonly StudentEssayScore[],
@@ -125,7 +143,7 @@ export function comparePastCutoffs(
       const position = difference > 0 ? "above" : difference < 0 ? "below" : "equal";
       const description = position === "equal"
         ? "해당 학년도에 입력된 논술 최저점과 같습니다."
-        : `해당 학년도에 입력된 논술 최저점보다 ${Math.abs(gap)}점 ${position === "above" ? "높습니다" : "낮습니다"}.`;
+        : `해당 학년도에 입력된 논술 최저점보다 ${formatScoreGap(student.score, reference.score).slice(1)}점 ${position === "above" ? "높습니다" : "낮습니다"}.`;
       comparisons.push({
         label: "과거 기준 비교",
         submissionId: student.id,

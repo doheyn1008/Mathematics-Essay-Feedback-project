@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { ArrowUpRight, GraduationCap, Plus } from "lucide-react";
-import { comparePastCutoffs, type StudentEssayScore } from "@/lib/admissions";
+import { comparePastCutoffs, formatScoreGap, type StudentEssayScore } from "@/lib/admissions";
 import { api } from "@/lib/client/api";
 import type { ExamSubmission, FeedbackScore, FeedbackVersion } from "@/lib/product-types";
 import type { AdmissionHistoryPaper, AdmissionLine } from "@/lib/product-admission-types";
@@ -165,7 +165,7 @@ export function ProductAdmissionLine({ submission, versions, teacher, demo }: Ad
           </div>
           <dl className="p-line-values">
             <div><dt>논술 최저점</dt><dd>{row.referenceScore} / {row.scale}점</dd></div>
-            <div><dt>점수 차</dt><dd>{row.gap > 0 && "+"}{row.gap}점</dd></div>
+            <div><dt>점수 차</dt><dd>{formatScoreGap(row.studentScore, row.referenceScore)}점</dd></div>
           </dl>
           {demo ? <span className="p-help">{row.sourceLabel}</span> : <div className="p-line-result-foot">
             <a className="p-line-source" href={row.sourceUrl} target="_blank" rel="noopener noreferrer">{row.sourceLabel}<ArrowUpRight size={14} aria-hidden="true" /></a>

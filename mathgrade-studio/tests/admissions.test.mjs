@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { comparePastCutoffs, forecastCutoff } from '../lib/admissions.ts';
+import { comparePastCutoffs, forecastCutoff, formatScoreGap } from '../lib/admissions.ts';
 
 const reference = (year, score, changes = {}) => ({
   university: '검증용 대학', department: '수학과', academicYear: year,
@@ -33,7 +33,18 @@ test('cutoff position uses full precision while the displayed gap stays rounded'
     const { comparisons } = comparePastCutoffs([student({ score: 75 })], [reference(2025, cutoff)]);
     assert.equal(comparisons[0].position, position);
     assert.equal(Math.abs(comparisons[0].gap), 0);
+    if (position !== 'equal') assert.match(comparisons[0].description, /0\.001점/);
   }
+});
+
+test('score difference labels preserve the sign and input precision of nonzero gaps', () => {
+  for (const [score, cutoff, expected] of [
+    [75, 74.999, '+0.001'], [75, 75.001, '-0.001'], [75, 75, '0'],
+    [75, 74.99999999999999, '+0.00000000000001'],
+    [0.0000001, 0, '+0.0000001'], [0, 0.0000001, '-0.0000001'],
+    [Number.MIN_VALUE, 0, '+5e-324'], [0, Number.MIN_VALUE, '-5e-324'],
+    [78.123, 75, '+3.12'], [71.877, 75, '-3.12'],
+  ]) assert.equal(formatScoreGap(score, cutoff), expected);
 });
 
 test('rejects invalid numbers, out of range scores, and invalid source links', () => {

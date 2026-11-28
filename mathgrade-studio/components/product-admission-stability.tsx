@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { BarChart3 } from "lucide-react";
 import { evaluateAdmissionStability, minimumStabilityPapers, minimumStabilityYears } from "@/lib/admission-stability";
+import { formatScoreGap } from "@/lib/admissions";
 import type { AdmissionHistory, AdmissionHistoryPaper } from "@/lib/product-admission-types";
 import { api } from "@/lib/client/api";
 import { examDifficultyGuidance } from "@/lib/exam-difficulty";
@@ -75,7 +76,7 @@ export function ProductAdmissionStability({ submissionId, demo, demoPaper, refre
             <ul>
               {summary.papers.map(paper => <li key={JSON.stringify([paper.academicYear, paper.examKey])}>
                 <div><strong>{paper.academicYear}학년도 · {paper.examKey}</strong><p className="p-help">{paper.difficulty ? examDifficultyGuidance[paper.difficulty]?.label ?? "난이도 미지정" : "난이도 미지정"}</p></div>
-                <div>첨삭 {paper.total} / {paper.maximum}점 · 최저점 {paper.cutoff}점 <strong>({paper.gap > 0 ? "+" : ""}{paper.gap}점)</strong></div>
+                <div>첨삭 {paper.total} / {paper.maximum}점 · 최저점 {paper.cutoff}점 <strong>({formatScoreGap(paper.total, paper.cutoff)}점)</strong></div>
                 {demo ? <span className="p-help">{paper.sourceLabel}</span> : <a className="p-line-source" href={paper.sourceUrl} target="_blank" rel="noopener noreferrer">{paper.sourceLabel}</a>}
               </li>)}
             </ul>

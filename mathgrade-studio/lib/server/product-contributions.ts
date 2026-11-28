@@ -67,7 +67,7 @@ async function publish(db: D1Database, user: ProductUser, body: Record<string, u
     url: `/api/product/premium/files/${id}/${file.id}`,
   }));
   const snapshot: Exam = {
-    id: exam.id, ownerId: "", classId: null, title: exam.title, sourceLabel: requireText(body.sourceLabel ?? exam.sourceLabel, "기여 문제 출처", 500), sourceUrl: sourceUrl(body.sourceUrl ?? exam.sourceUrl),
+    id: exam.id, ownerId: "", classId: null, title: exam.title, difficulty: exam.difficulty, sourceLabel: requireText(body.sourceLabel ?? exam.sourceLabel, "기여 문제 출처", 500), sourceUrl: sourceUrl(body.sourceUrl ?? exam.sourceUrl),
     items: exam.items.map(item => ({id:item.id,label:item.label,maxScore:item.maxScore,criteria:"",...(item.parentId ? {parentId:item.parentId}: {})})), files, releaseMode: "ai_immediate", revision: exam.revision, createdAt: now,
   };
   const contribution: Contribution = {
