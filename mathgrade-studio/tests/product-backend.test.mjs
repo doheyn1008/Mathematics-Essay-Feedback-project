@@ -1089,3 +1089,35 @@ test('administrator withdrawal between authorization and persistence still block
   assert.equal(f.sqlite.prepare('SELECT is_admin FROM product_admin_customers WHERE user_id=?').get('target').is_admin, 1);
   assert.equal(f.sqlite.prepare('SELECT COUNT(*) AS n FROM product_admin_customer_events WHERE user_id=?').get('target').n, 1);
 });
+
+for (const race of ['revoked-delegate', 'withdrawn-delegate', 'withdrawn-owner']) {
+  test(`customer role writes recheck administrator authority: ${race}`, async t => {
+    const f = fixture(t);
+    for (const id of ['root', 'delegate', 'target']) await f.register(id, 'personal');
+    const root = { cookie: await f.sessionCookie('root') };
+    const actorId = race.endsWith('owner') ? 'root' : 'delegate';
+    const actor = { cookie: await f.sessionCookie(actorId) };
+    runtime.DEPLOYMENT_TARGET = 'cloudflare'; runtime.ADMIN_SITE_ORIGIN = 'https://example.test'; runtime.ADMIN_OWNER_USER_ID = 'root';
+    if (actorId === 'delegate') {
+      assert.equal((await f.call('/api/admin/customers/delegate/admin', null, { isAdmin: true, revision: 0 }, root)).status, 200);
+    }
+    const path = '/api/admin/customers/target';
+    const permitted = await f.call(path, null, { role: 'teacher', revision: 0 }, actor);
+    assert.equal(permitted.status, 200, JSON.stringify(permitted.value));
+
+    const batch = f.db.batch.bind(f.db);
+    f.db.batch = statements => {
+      if (race.startsWith('revoked')) {
+        f.sqlite.prepare('UPDATE product_admin_customers SET is_admin=0 WHERE user_id=?').run(actorId);
+      } else {
+        f.sqlite.prepare('INSERT INTO product_closed_accounts (user_id, closed_at) VALUES (?, ?)').run(actorId, timestamp);
+      }
+      return batch(statements);
+    };
+    const denied = await f.call(path, null, { role: 'personal', revision: 1 }, actor);
+    assert.equal(denied.status, 409);
+    assert.equal(f.sqlite.prepare('SELECT account_type FROM product_profiles WHERE user_id=?').get('target').account_type, 'teacher');
+    assert.equal(f.sqlite.prepare('SELECT revision FROM product_admin_customers WHERE user_id=?').get('target').revision, 1);
+    assert.equal(f.sqlite.prepare('SELECT COUNT(*) AS n FROM product_admin_customer_events WHERE user_id=?').get('target').n, 1);
+  });
+}

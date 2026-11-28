@@ -189,6 +189,8 @@ async function updateCustomer(
         EXISTS (SELECT 1 FROM product_users WHERE id = ?)
         OR EXISTS (SELECT 1 FROM product_profiles WHERE user_id = ?)
       )
+      AND (? = 1 OR EXISTS (SELECT 1 FROM product_admin_customers WHERE user_id = ? AND is_admin = 1))
+      AND NOT EXISTS (SELECT 1 FROM product_closed_accounts WHERE user_id = ?)
       AND (? = 0 OR EXISTS (
         SELECT 1 FROM product_admin_customers WHERE user_id = ? AND revision = ?
       ))
@@ -197,7 +199,8 @@ async function updateCustomer(
         revision = excluded.revision,
         updated_at = excluded.updated_at, last_event_id = excluded.last_event_id
       WHERE product_admin_customers.revision = ?
-    `).bind(id, revision + 1, createdAt, eventId, id, id, revision, id, revision, id, requestedRole, createdAt, current.role, revision),
+    `).bind(id, revision + 1, createdAt, eventId, id, id, Number(actor.isOwner), actor.id, actor.id,
+      revision, id, revision, id, requestedRole, createdAt, current.role, revision),
     db.prepare(`
       INSERT INTO product_profiles (user_id, account_type, display_name, created_at)
       SELECT c.user_id, ?, COALESCE(NULLIF(u.name, ''), '이름 미등록'), ?
