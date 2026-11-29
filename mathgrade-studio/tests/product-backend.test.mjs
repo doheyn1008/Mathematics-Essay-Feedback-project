@@ -13,18 +13,20 @@ const scratch = await mkdtemp(join(tmpdir(), 'mathgrade-product-backend-'));
 const runtime = {};
 globalThis.__productBackendTestEnv = runtime;
 await writeFile(join(scratch, 'env.mjs'), 'export const env = globalThis.__productBackendTestEnv;');
-for (const filename of (await readdir(join(appDir, 'lib/server'))).filter(name => name.endsWith('.ts'))) {
+const serverModules = (await readdir(join(appDir, 'lib/server'))).filter(name => name.endsWith('.ts'));
+for (const filename of ['../exam-difficulty.ts', ...serverModules]) {
   const source = (await readFile(join(appDir, 'lib/server', filename), 'utf8'))
     .replace(/from "cloudflare:workers"/g, 'from "./env.mjs"')
     .replace('from "zod"', `from ${JSON.stringify(import.meta.resolve('zod'))}`)
+    .replace('from "../exam-difficulty"', 'from "./exam-difficulty.mjs"')
     .replace(/from "\.\/([^".]+)"/g, 'from "./$1.mjs"');
-  await writeFile(join(scratch, filename.replace(/\.ts$/, '.mjs')), ts.transpileModule(source, {
+  await writeFile(join(scratch, filename.split('/').at(-1).replace(/\.ts$/, '.mjs')), ts.transpileModule(source, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
   }).outputText);
 }
 const { routeApi } = await import(pathToFileURL(join(scratch, 'api-router.mjs')));
 const { ingestAnalysisResult } = await import(pathToFileURL(join(scratch, 'product-service.mjs')));
-const { prepareAnalysisInput } = await import(pathToFileURL(join(scratch, 'product-analysis.mjs')));
+const { prepareAnalysisInput, providerInput } = await import(pathToFileURL(join(scratch, 'product-analysis.mjs')));
 const migrations = await Promise.all((await readdir(join(appDir, 'drizzle'))).filter(name => name.endsWith('.sql')).sort().map(name => readFile(join(appDir, 'drizzle', name), 'utf8')));
 after(async () => { delete globalThis.__productBackendTestEnv; await rm(scratch, { recursive: true, force: true }); });
 
@@ -295,6 +297,76 @@ test('Workers owner can update AI limits and stop new calls, with revision and o
   assert.equal((await f.call(path, null, undefined, owner)).value.today.attempts, 0);
 });
 
+test('AI policy writes acknowledge the committed revision even when usage reporting is unavailable', async t => {
+  const f = fixture(t);
+  runtime.DEPLOYMENT_TARGET = 'cloudflare'; runtime.ADMIN_OWNER_USER_ID = 'owner'; runtime.ADMIN_SITE_ORIGIN = 'https://example.test';
+  const owner = { cookie: await f.sessionCookie('owner'), standalone: true };
+  const prepare = f.db.prepare;
+  f.db.prepare = sql => {
+    if (sql.includes('FROM product_ai_attempts')) throw new Error('usage reporting unavailable');
+    return prepare(sql);
+  };
+  const policy = { paused: false, revision: 1, userDailyLimit: 2, globalDailyLimit: 5, dailyBudgetUsd: 1.234567, totalBudgetUsd: 4.123456 };
+  const saved = await f.call('/api/admin/ai', null, policy, owner);
+  assert.equal(saved.status, 200, JSON.stringify(saved.value));
+  assert.equal(saved.value.revision, 2);
+  assert.equal(saved.value.dailyBudgetUsd, 1.234567);
+  assert.equal(saved.value.totalBudgetUsd, 4.123456);
+  assert.equal('today' in saved.value, false);
+  const stopped = await f.call('/api/admin/ai/stop', null, {}, owner);
+  assert.equal(stopped.status, 200);
+  assert.equal(stopped.value.paused, true);
+  assert.equal(stopped.value.revision, 3);
+  assert.equal((await f.call('/api/admin/ai', null, { ...policy, revision: stopped.value.revision }, owner)).status, 200);
+});
+
+test('daily and cumulative AI usage stay consistent across a concurrent insert', async t => {
+  const f = fixture(t);
+  runtime.DEPLOYMENT_TARGET = 'cloudflare'; runtime.ADMIN_OWNER_USER_ID = 'owner'; runtime.ADMIN_SITE_ORIGIN = 'https://example.test';
+  const owner = { cookie: await f.sessionCookie('owner'), standalone: true };
+  const { day } = (await f.call('/api/admin/ai', null, undefined, owner)).value;
+  const insert = id => f.sqlite.prepare(`INSERT INTO product_ai_attempts
+    (id,submission_id,student_id,actor_id,payer_id,funding,day,started_at,lease_until,provider,deployment,reserved_cost_microusd)
+    VALUES (?, 'submission','student','student','student','entitlement',?,?,?,'test','test',1000)`)
+    .run(id, day, timestamp, timestamp);
+  insert('first');
+  const prepare = f.db.prepare;
+  let usageQueries = 0;
+  f.db.prepare = sql => {
+    if (sql.includes('FROM product_ai_attempts') && ++usageQueries === 2) insert('concurrent');
+    return prepare(sql);
+  };
+  const response = await f.call('/api/admin/ai', null, undefined, owner);
+  assert.equal(response.status, 200);
+  assert.equal(response.value.today.attempts, response.value.total.attempts);
+  assert.equal(response.value.today.reservedUsd, response.value.total.reservedUsd);
+});
+
+test('a teacher removed during result ingestion cannot receive unpublished AI feedback', async t => {
+  const f = fixture(t);
+  const { room, work } = await f.base();
+  await f.register('co-teacher', 'teacher', true);
+  await f.ok('classes/join', 'co-teacher', { code: room.teacherCode });
+  const submission = await f.submit('student', work.id);
+  mockAzure(t, async () => azureResponse(result(undefined, 'private-unpublished-feedback')));
+  f.sqlite.exec('UPDATE product_ai_policy SET paused=0');
+  const batch = f.db.batch.bind(f.db);
+  f.db.batch = async statements => {
+    const value = await batch(statements);
+    if (statements.some(entry => entry.sql.includes('INSERT INTO product_versions'))) {
+      f.sqlite.prepare('DELETE FROM product_members WHERE class_id=? AND user_id=?').run(room.id, 'co-teacher');
+    }
+    return value;
+  };
+  const response = await f.call(`submissions/${submission.id}/analyze`, 'co-teacher', { revision: 1 });
+  assert.equal(response.status, 403);
+  assert.equal(response.value.code, 'SUBMISSION_ACCESS_DENIED');
+  assert.ok(!JSON.stringify(response.value).includes('private-unpublished-feedback'));
+  const retained = (await f.ok(`submissions/${submission.id}`, 'teacher')).submission;
+  assert.equal(retained.latestVersion.published, false);
+  assert.equal(retained.latestVersion.result.summary, 'private-unpublished-feedback');
+});
+
 test('account types are immutable; paid grants cannot be obtained through public routes or legacy modes',async t=>{
   const f=fixture(t);
   assert.equal((await f.call('state',null)).value.user,null);
@@ -390,6 +462,45 @@ test('personal file-only and mixed submissions need no pre-registered rubric; an
   assert.equal(failure.status,503); assert.equal(failure.value.code,'AI_NOT_CONFIGURED');
   assert.equal((await f.ok('state','personal')).entitlement.used,0);
   assert.equal((await f.call(`submissions/${submission.id}/result`,'personal',{result:result()})).status,404);
+});
+
+test('exam difficulty guides analysis from the assigned revision without changing rubric scores', async t => {
+  const f = fixture(t);
+  const { room, paper } = await f.base();
+  const update = {
+    id: paper.id, classId: room.id, title: paper.title, sourceLabel: paper.sourceLabel,
+    items: paper.items.map((item, index) => ({ ...item, criteria: index === 0 ? '공식 부분점수 기준' : item.criteria })),
+    releaseMode: paper.releaseMode,
+  };
+  const invalid = await f.call('exams', 'teacher', f.form({ ...update, revision: 1, difficulty: 'guess' }, []));
+  assert.equal(invalid.value.code, 'INVALID_EXAM_DIFFICULTY');
+
+  const saved = (await f.ok('exams', 'teacher', f.form({ ...update, revision: 1, difficulty: 'advanced' }, []))).exam;
+  assert.equal(saved.difficulty, 'advanced');
+  const retained = (await f.ok('exams', 'teacher', f.form({ ...update, revision: saved.revision }, []))).exam;
+  assert.equal(retained.difficulty, 'advanced');
+  const pastPaper = await f.assignment(room.id, paper.id);
+  const current = (await f.ok('exams', 'teacher', f.form({ ...update, revision: retained.revision, difficulty: null }, []))).exam;
+  assert.equal('difficulty' in current, false);
+
+  const submission = await f.submit('student', pastPaper.id);
+  assert.equal(submission.exam.difficulty, 'advanced');
+  const privateSnapshot = (await f.ok(`submissions/${submission.id}`, 'teacher')).submission;
+  const input = prepareAnalysisInput(privateSnapshot);
+  assert.equal(input.difficulty, 'advanced');
+  assert.match(input.difficultyGuidance, /경계·예외/);
+  assert.match(input.instructions, /채점기준과 배점을 우선 적용/);
+  assert.equal(input.items[0].criteria, '공식 부분점수 기준');
+  const sent = JSON.parse((await providerInput(f.db, runtime.BUCKET, privateSnapshot)).text);
+  assert.equal(sent.difficulty, 'advanced');
+  assert.match(sent.difficultyGuidance, /경계·예외/);
+  assert.match(sent.instructions, /채점기준과 배점을 우선 적용/);
+
+  const accepted = await f.ok(`submissions/${submission.id}/review`, 'teacher', {
+    revision: 1, publish: true, result: { ...result(), basis: 'provided' },
+  });
+  assert.equal(accepted.version.result.total, 28);
+  assert.equal(accepted.version.result.maximum, 30);
 });
 
 test('drafts stay private, published results survive later drafts, and revisions preserve teacher history',async t=>{
@@ -1040,6 +1151,130 @@ test('verified existing Sites members can resume the same profile through explic
   assert.equal((await f.call('state', 'existing-teacher', undefined, { ...host, cookie })).value.user, null);
 });
 
+test('assigned teachers see the first AI score after a draft and later teacher revision', async t => {
+  const f = fixture(t);
+  const { room, work } = await f.base();
+  await f.register('co-teacher', 'teacher', true);
+  await f.register('other-teacher', 'teacher');
+  await f.ok('classes/join', 'co-teacher', { code: room.teacherCode });
+  const submission = await f.submit('student', work.id);
+  const endpoint = `submissions/${submission.id}`;
+  const findRecord = async user => (await f.ok('state', user)).submissions.find(item => item.id === submission.id);
+
+  assert.equal((await findRecord('teacher')).firstFeedbackScore, null);
+  await f.ok(`${endpoint}/review`, 'teacher', { revision: 1, result: result(), publish: false });
+  assert.equal((await f.ok(endpoint, 'teacher')).submission.firstFeedbackScore, null);
+  assert.equal((await findRecord('teacher')).firstFeedbackScore, null);
+
+  const ai = result();
+  ai.items[0].score = 6;
+  await ingestAnalysisResult(f.db, submission.id, 2, ai);
+  const first = { total: 25, maximum: 30 };
+  assert.deepEqual((await findRecord('teacher')).firstFeedbackScore, first);
+  const studentBeforeReview = await findRecord('student');
+  assert.equal(studentBeforeReview.latestVersion, null);
+  assert.equal('firstFeedbackScore' in studentBeforeReview, false);
+
+  await f.ok(`${endpoint}/review`, 'teacher', { revision: 3, result: result(), publish: true });
+  const teacherRecord = await findRecord('teacher');
+  assert.equal(teacherRecord.latestVersion.result.total, 28);
+  assert.deepEqual(teacherRecord.firstFeedbackScore, first);
+  assert.deepEqual((await findRecord('co-teacher')).firstFeedbackScore, first);
+  assert.deepEqual((await f.ok(endpoint, 'teacher')).submission.firstFeedbackScore, first);
+  assert.equal('firstFeedbackScore' in (await f.ok(endpoint, 'student')).submission, false);
+  assert.equal(await findRecord('other-teacher'), undefined);
+  assert.equal((await f.call(endpoint, 'other-teacher')).status, 403);
+});
+
+test('a zero first teacher score survives a later AI result', async t => {
+  const f = fixture(t);
+  const { work } = await f.base();
+  const submission = await f.submit('student', work.id);
+  const endpoint = `submissions/${submission.id}`;
+  const manual = result();
+  for (const item of manual.items) item.score = 0;
+  await f.ok(`${endpoint}/review`, 'teacher', { revision: 1, result: manual, publish: true });
+  await ingestAnalysisResult(f.db, submission.id, 2, result());
+  const detail = await f.ok(endpoint, 'teacher');
+  assert.equal(detail.submission.latestVersion.result.total, 28);
+  assert.deepEqual(detail.submission.firstFeedbackScore, { total: 0, maximum: 30 });
+  const teacherRecord = (await f.ok('state', 'teacher')).submissions.find(item => item.id === submission.id);
+  assert.deepEqual(teacherRecord.firstFeedbackScore, { total: 0, maximum: 30 });
+});
+
+test('admission comparison uses approved scores and exact exam scope, then accumulates only the selected student’s approved papers', async t => {
+  const f = fixture(t);
+  const { room, work } = await f.base();
+  await f.register('unrelated-teacher', 'teacher', true);
+  const first = await f.submit('student', work.id);
+  const endpoint = `submissions/${first.id}/admission-line`;
+  const history = `submissions/${first.id}/admission-history`;
+  const reference = {
+    university: '검증용 대학', department: '논술전형 · 자연계열', academicYear: 2025, examKey: '수리논술 전체',
+    score: 22, sourceLabel: '검증용 공개 자료', sourceUrl: 'https://example.test/admission', comparableFullExam: true,
+  };
+
+  assert.deepEqual(await f.ok(endpoint, 'teacher'), { score: null, references: [] });
+  assert.equal((await f.call(endpoint, 'teacher', reference)).value.code, 'ADMISSION_SCORE_NOT_READY');
+  assert.equal((await f.call(endpoint, 'student')).value.code, 'ADMISSION_LINE_ACCESS_DENIED');
+  assert.equal((await f.call(history, 'unrelated-teacher')).status, 403);
+
+  await ingestAnalysisResult(f.db, first.id, 1, result());
+  assert.equal((await f.ok(endpoint, 'teacher')).score, null);
+  await f.ok(`submissions/${first.id}/review`, 'teacher', { revision: 2, result: result(), publish: true });
+  const draft = result();
+  draft.items[0].score = 0;
+  await f.ok(`submissions/${first.id}/review`, 'teacher', { revision: 3, result: draft, publish: false });
+  assert.deepEqual((await f.ok(endpoint, 'teacher')).score, { total: 28, maximum: 30 });
+  assert.equal((await f.call(endpoint, 'teacher', { ...reference, comparableFullExam: false })).status, 400);
+  assert.equal((await f.call(endpoint, 'teacher', { ...reference, sourceUrl: 'javascript:alert(1)' })).status, 400);
+  assert.equal((await f.call(endpoint, 'teacher', { ...reference, score: 31 })).status, 400);
+  const saved = await f.ok(endpoint, 'teacher', reference, 201);
+  assert.equal(saved.references[0].scale, 30);
+  assert.equal((await f.ok(endpoint, 'teacher', reference)).references.length, 1);
+  assert.equal((await f.call(endpoint, 'teacher', { ...reference, academicYear: 2024 })).value.code, 'ADMISSION_REFERENCE_CONFLICT');
+  await f.ok(endpoint, 'teacher', { ...reference, score: 23, id: saved.references[0].id, revision: saved.references[0].revision });
+
+  const olderPaper = await f.exam('teacher', room.id, { title: '다른 과거 기출', difficulty: 'advanced' });
+  const olderWork = await f.assignment(room.id, olderPaper.id);
+  const older = await f.submit('student', olderWork.id);
+  await f.ok(`submissions/${older.id}/review`, 'teacher', { revision: 1, result: result(), publish: true });
+  await f.ok(`submissions/${older.id}/admission-line`, 'teacher', { ...reference, academicYear: 2024, score: 25 }, 201);
+  await f.ok('classes/join', 'outsider', { code: room.studentCode });
+  const otherStudent = await f.submit('outsider', olderWork.id);
+  await f.ok(`submissions/${otherStudent.id}/review`, 'teacher', { revision: 1, result: result(), publish: true });
+
+  const { papers } = await f.ok(history, 'teacher');
+  assert.equal(papers.length, 2);
+  const reported = papers.find(paper => paper.submissionId === first.id);
+  assert.equal(reported.total, 28);
+  assert.equal(reported.cutoff, 23);
+  assert.equal(reported.academicYear, 2025);
+  assert.equal(papers.find(paper => paper.submissionId === older.id).difficulty, 'advanced');
+  assert.ok(papers.every(paper => !('result' in paper) && !('studentId' in paper)));
+  assert.equal((await f.call(history, 'student')).value.code, 'ADMISSION_LINE_ACCESS_DENIED');
+});
+
+test('personal admission history stays private and accepts a completed published personal result', async t => {
+  const f = fixture(t);
+  await f.register('personal', 'personal', true);
+  await f.register('other-personal', 'personal', true);
+  const submission = await f.submit('personal', undefined, { title: '개인 수리논술', sourceLabel: '검증용 기출 자료', difficulty: 'standard' }, [{ role: 'mixed' }]);
+  const endpoint = `submissions/${submission.id}/admission-line`;
+  const history = `submissions/${submission.id}/admission-history`;
+  assert.deepEqual(await f.ok(history, 'personal'), { papers: [] });
+  await ingestAnalysisResult(f.db, submission.id, 1, result());
+  await f.ok(endpoint, 'personal', {
+    university: '검증용 대학', department: '논술전형 자연계열', academicYear: 2025, examKey: '자연 수리논술 전체',
+    comparableFullExam: true, score: 22, sourceUrl: 'https://example.test/cutoff', sourceLabel: '공개 입시 자료',
+  }, 201);
+  const { papers } = await f.ok(history, 'personal');
+  assert.equal(papers.length, 1);
+  assert.equal(papers[0].difficulty, 'standard');
+  assert.equal(papers[0].total, 28);
+  assert.equal((await f.call(history, 'other-personal')).status, 403);
+});
+
 test('public Worker ingress rejects forged Sites login and administrator headers while app sessions work', async t => {
   const f = fixture(t);
   await f.register('existing-owner', 'teacher', true);
@@ -1156,3 +1391,133 @@ test('Workers administration requires the configured owner session and exact HTT
   f.sqlite.prepare('UPDATE product_sessions SET expires_at=? WHERE user_id=?').run('2000-01-01T00:00:00.000Z',ownerId);
   assert.equal((await f.call('/api/admin/access', null, undefined, {cookie:renewedCookie})).status, 401);
 });
+
+
+test('administrators delegate independently of account type, audit changes, and lose access immediately on revocation', async t => {
+  const f = fixture(t);
+  for (const id of ['root', 'delegate', 'next', 'ordinary']) await f.register(id, 'personal');
+  const cookies = {};
+  for (const id of ['root', 'delegate', 'next', 'ordinary']) cookies[id] = { cookie: await f.sessionCookie(id) };
+  runtime.DEPLOYMENT_TARGET = 'cloudflare'; runtime.ADMIN_SITE_ORIGIN = 'https://example.test'; runtime.ADMIN_OWNER_USER_ID = 'root';
+  const path = '/api/admin/customers/delegate/admin';
+  const grant = { isAdmin: true, revision: 0 };
+  assert.equal((await f.call(path, null, grant, cookies.ordinary)).status, 403);
+  assert.equal((await f.call(path, 'root', grant)).status, 401);
+  assert.equal((await f.call(path, null, grant, {...cookies.root, noOrigin: true})).status, 403);
+  assert.equal((await f.call(path, null, grant, {...cookies.root, origin: 'https://evil.test'})).status, 403);
+  assert.equal((await f.call(path, null, {...grant, isAdmin: 'true'}, cookies.root)).status, 400);
+  const saved = await f.call(path, null, grant, cookies.root);
+  assert.equal(saved.status, 200); assert.equal(saved.value.customer.isAdmin, true);
+  assert.equal(saved.value.customer.isOwner, false); assert.equal(saved.value.customer.role, 'personal');
+  assert.equal((await f.call('/api/admin/access', null, undefined, cookies.delegate)).status, 200);
+  assert.equal((await f.call('state', null, undefined, cookies.delegate)).value.ownerAccess, undefined);
+  assert.equal((await f.call('state', null, undefined, cookies.delegate)).value.entitlement, null);
+  const next = await f.call('/api/admin/customers/next/admin', null, grant, cookies.delegate);
+  assert.equal(next.status, 200);
+  assert.equal((await f.call('/api/admin/access', null, undefined, cookies.next)).status, 200);
+  assert.equal((await f.call('/api/admin/customers/root/admin', null, {isAdmin: false, revision: 0}, cookies.delegate)).value.code, 'ADMIN_PERMISSION_PROTECTED');
+  assert.equal((await f.call(path, null, {isAdmin: false, revision: 1}, cookies.delegate)).value.code, 'ADMIN_PERMISSION_PROTECTED');
+  const list = await f.call('/api/admin/customers', null, undefined, cookies.root);
+  assert.equal(list.value.items.find(row => row.id === 'root').isOwner, true);
+  assert.equal(list.value.items.find(row => row.id === 'delegate').isAdmin, true);
+  assert.equal((await f.call(path, null, {isAdmin: false, revision: 0}, cookies.root)).status, 409);
+  const revoked = await f.call(path, null, {isAdmin: false, revision: 1}, cookies.root);
+  assert.equal(revoked.status, 200); assert.equal(revoked.value.customer.isAdmin, false);
+  assert.equal((await f.call('/api/admin/access', null, undefined, cookies.delegate)).status, 403);
+  assert.equal((await f.call('/api/admin/customers/ordinary/admin', null, grant, cookies.delegate)).status, 403);
+  const events = f.sqlite.prepare('SELECT actor_id, previous_admin, new_admin FROM product_admin_customer_events WHERE user_id=? ORDER BY revision').all('delegate');
+  assert.deepEqual(events.map(row => [row.actor_id, row.previous_admin, row.new_admin]), [['root', 0, 1], ['root', 1, 0]]);
+});
+
+test('concurrent administrator grants use a shared revision with account type edits', async t => {
+  const f = fixture(t);
+  for (const id of ['root', 'target']) await f.register(id, 'personal');
+  const root = { cookie: await f.sessionCookie('root') };
+  runtime.DEPLOYMENT_TARGET = 'cloudflare'; runtime.ADMIN_SITE_ORIGIN = 'https://example.test'; runtime.ADMIN_OWNER_USER_ID = 'root';
+  const responses = await Promise.all([
+    f.call('/api/admin/customers/target/admin', null, {isAdmin: true, revision: 0}, root),
+    f.call('/api/admin/customers/target', null, {role: 'teacher', revision: 0}, root),
+  ]);
+  assert.deepEqual(responses.map(r => r.status).sort(), [200, 409]);
+  assert.equal(f.sqlite.prepare('SELECT COUNT(*) AS n FROM product_admin_customer_events WHERE user_id=?').get('target').n, 1);
+});
+
+test('withdrawn administrators can have their stored grant revoked without restoring account access', async t => {
+  const f = fixture(t);
+  await f.register('root', 'personal');
+  const root = { cookie: await f.sessionCookie('root') };
+  const signup = await f.call('auth/signup', null, {
+    username: 'withdrawn-admin', password: 'withdrawal-password-example', displayName: '탈퇴할 관리자', accountType: 'personal',
+  });
+  assert.equal(signup.status, 200);
+  const target = f.sqlite.prepare('SELECT user_id FROM product_credentials WHERE username=?').get('withdrawn-admin').user_id;
+  const member = { cookie: signup.headers.get('set-cookie').split(';')[0] };
+  runtime.DEPLOYMENT_TARGET = 'cloudflare'; runtime.ADMIN_SITE_ORIGIN = 'https://example.test'; runtime.ADMIN_OWNER_USER_ID = 'root';
+  const path = `/api/admin/customers/${target}/admin`;
+  assert.equal((await f.call(path, null, { isAdmin: true, revision: 0 }, root)).status, 200);
+  assert.equal((await f.call('account/withdraw', null, {
+    confirmation: '회원 탈퇴', currentPassword: 'withdrawal-password-example',
+  }, member)).status, 200);
+  assert.equal((await f.call('/api/admin/access', null, undefined, member)).status, 401);
+
+  const revoked = await f.call(path, null, { isAdmin: false, revision: 1 }, root);
+  assert.equal(revoked.status, 200, JSON.stringify(revoked.value));
+  assert.equal(revoked.value.customer.isAdmin, false);
+  assert.equal(revoked.value.customer.revision, 2);
+  const event = f.sqlite.prepare('SELECT previous_admin, new_admin FROM product_admin_customer_events WHERE user_id=? AND revision=2').get(target);
+  assert.deepEqual([event.previous_admin, event.new_admin], [1, 0]);
+  assert.equal((await f.call(path, null, { isAdmin: true, revision: 2 }, root)).status, 409);
+  assert.equal((await f.call('/api/admin/access', null, undefined, member)).status, 401);
+});
+
+test('administrator withdrawal between authorization and persistence still blocks permission revocation', async t => {
+  const f = fixture(t);
+  for (const id of ['root', 'actor', 'target']) await f.register(id, 'personal');
+  const root = { cookie: await f.sessionCookie('root') };
+  const actor = { cookie: await f.sessionCookie('actor') };
+  runtime.DEPLOYMENT_TARGET = 'cloudflare'; runtime.ADMIN_SITE_ORIGIN = 'https://example.test'; runtime.ADMIN_OWNER_USER_ID = 'root';
+  for (const id of ['actor', 'target']) {
+    assert.equal((await f.call(`/api/admin/customers/${id}/admin`, null, { isAdmin: true, revision: 0 }, root)).status, 200);
+  }
+  const batch = f.db.batch.bind(f.db);
+  f.db.batch = statements => {
+    f.sqlite.prepare('INSERT INTO product_closed_accounts (user_id, closed_at) VALUES (?, ?)').run('actor', timestamp);
+    return batch(statements);
+  };
+  const denied = await f.call('/api/admin/customers/target/admin', null, { isAdmin: false, revision: 1 }, actor);
+  assert.equal(denied.status, 409);
+  assert.equal(f.sqlite.prepare('SELECT is_admin FROM product_admin_customers WHERE user_id=?').get('target').is_admin, 1);
+  assert.equal(f.sqlite.prepare('SELECT COUNT(*) AS n FROM product_admin_customer_events WHERE user_id=?').get('target').n, 1);
+});
+
+for (const race of ['revoked-delegate', 'withdrawn-delegate', 'withdrawn-owner']) {
+  test(`customer role writes recheck administrator authority: ${race}`, async t => {
+    const f = fixture(t);
+    for (const id of ['root', 'delegate', 'target']) await f.register(id, 'personal');
+    const root = { cookie: await f.sessionCookie('root') };
+    const actorId = race.endsWith('owner') ? 'root' : 'delegate';
+    const actor = { cookie: await f.sessionCookie(actorId) };
+    runtime.DEPLOYMENT_TARGET = 'cloudflare'; runtime.ADMIN_SITE_ORIGIN = 'https://example.test'; runtime.ADMIN_OWNER_USER_ID = 'root';
+    if (actorId === 'delegate') {
+      assert.equal((await f.call('/api/admin/customers/delegate/admin', null, { isAdmin: true, revision: 0 }, root)).status, 200);
+    }
+    const path = '/api/admin/customers/target';
+    const permitted = await f.call(path, null, { role: 'teacher', revision: 0 }, actor);
+    assert.equal(permitted.status, 200, JSON.stringify(permitted.value));
+
+    const batch = f.db.batch.bind(f.db);
+    f.db.batch = statements => {
+      if (race.startsWith('revoked')) {
+        f.sqlite.prepare('UPDATE product_admin_customers SET is_admin=0 WHERE user_id=?').run(actorId);
+      } else {
+        f.sqlite.prepare('INSERT INTO product_closed_accounts (user_id, closed_at) VALUES (?, ?)').run(actorId, timestamp);
+      }
+      return batch(statements);
+    };
+    const denied = await f.call(path, null, { role: 'personal', revision: 1 }, actor);
+    assert.equal(denied.status, 409);
+    assert.equal(f.sqlite.prepare('SELECT account_type FROM product_profiles WHERE user_id=?').get('target').account_type, 'teacher');
+    assert.equal(f.sqlite.prepare('SELECT revision FROM product_admin_customers WHERE user_id=?').get('target').revision, 1);
+    assert.equal(f.sqlite.prepare('SELECT COUNT(*) AS n FROM product_admin_customer_events WHERE user_id=?').get('target').n, 1);
+  });
+}

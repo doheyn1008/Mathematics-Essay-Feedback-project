@@ -20,7 +20,7 @@ Q.E.D.는 Cloudflare Worker에서 Azure OpenAI Responses API를 호출합니다.
 
 ## 배포와 활성화
 
-1. `mathgrade-studio/`에서 아래 명령을 실행합니다. D1과 R2를 처음 준비하는 경우 [Cloudflare 배포 안내](CLOUDFLARE_DEPLOYMENT.md)를 먼저 따릅니다. Git 자동 배포를 사용해도 운영 D1에는 `0011_ai_grading.sql`을 먼저 적용합니다.
+1. `mathgrade-studio/`에서 아래 명령을 실행합니다. D1과 R2를 처음 준비하는 경우 [Cloudflare 배포 안내](CLOUDFLARE_DEPLOYMENT.md)를 먼저 따릅니다. Git 자동 배포를 사용해도 운영 D1에는 `0012_ai_grading.sql`을 먼저 적용합니다.
 
    ```sh
    npm ci

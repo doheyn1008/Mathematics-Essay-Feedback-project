@@ -196,7 +196,7 @@ function CustomerDirectory({ filters, updateFilters, onSelect, onAuthError }: {
                             <div><strong>{customer.name}</strong>{customer.username && <span className="mg-admin-cell-sub">{customer.username}</span>}</div>
                           </div>
                         </td>
-                        <td>{formatRole(customer.role)}</td>
+                        <td>{formatRole(customer.role)}{customer.isAdmin && <span className="mg-admin-cell-sub">{customer.isOwner ? "소유자 · 관리자" : "관리자"}</span>}</td>
                         <td>{formatDate(customer.createdAt)}</td>
                         <td>
                           <button type="button" className="mg-admin-button plain small" aria-label={`${customer.name} 회원 상세`} onClick={() => onSelect(customer.id)}>
@@ -300,13 +300,65 @@ function RoleForm({ customer, onSaved, onReload, onAuthError }: {
   );
 }
 
+function AdminPermissionForm({ customer, onSaved, onReload, onAuthError }: {
+  customer: AdminCustomerDetail["customer"];
+  onSaved(data: AdminCustomerDetail): void;
+  onReload(): void;
+  onAuthError(error: AdminApiError): void;
+}) {
+  const [isAdmin, setIsAdmin] = useState(customer.isAdmin);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [conflict, setConflict] = useState(false);
+  const inFlight = useRef(false);
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (inFlight.current || conflict || isAdmin === customer.isAdmin) return;
+    inFlight.current = true; setSaving(true); setError("");
+    try {
+      onSaved(await adminRequest<AdminCustomerDetail>(`/api/admin/customers/${encodeURIComponent(customer.id)}/admin`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isAdmin, revision: customer.revision }),
+      }));
+    } catch (cause) {
+      if (cause instanceof AdminApiError) {
+        if (isAccessError(cause) && cause.code !== "ADMIN_PERMISSION_PROTECTED") onAuthError(cause);
+        if (cause.code === "CUSTOMER_REVISION_CONFLICT") setConflict(true);
+        setError(cause.message);
+      } else setError("연결 상태를 확인하고 다시 시도해 주세요.");
+    } finally { inFlight.current = false; setSaving(false); }
+  }
+  return <form className="mg-admin-role-form" onSubmit={save}>
+    <h2>관리자 권한 관리</h2>
+    {customer.isOwner ? <p className="mg-admin-hint">소유자의 관리자 권한은 서버 설정에서 관리합니다.</p> : <>
+      <label className="mg-admin-field"><span>관리자 권한</span>
+        <select value={String(isAdmin)} disabled={saving || conflict} onChange={event => { setIsAdmin(event.target.value === "true"); setError(""); }}>
+          <option value="false">일반 회원</option><option value="true">관리자</option>
+        </select>
+      </label>
+      <p className="mg-admin-hint">관리자는 회원 정보를 관리하고 다른 계정에 관리자 권한을 부여하거나 해제할 수 있습니다. 계정 유형·이용권과는 별도입니다.</p>
+      {isAdmin !== customer.isAdmin && <p className="mg-admin-notice" role="status">저장할 변경 · 관리자 권한 {isAdmin ? "부여" : "해제"}</p>}
+      {error && <p className="mg-admin-notice error" role="alert">{error}</p>}
+      <div className="mg-admin-actions">
+        {conflict && <button type="button" className="mg-admin-button" onClick={onReload}>최신 정보 불러오기</button>}
+        <button type="submit" className="mg-admin-button primary" disabled={saving || conflict || isAdmin === customer.isAdmin}>{saving ? "저장 중…" : "관리자 권한 저장"}</button>
+      </div>
+    </>}
+  </form>;
+}
+
 function CustomerDetail({ id, onBack, onAuthError }: { id: string; onBack(): void; onAuthError(error: AdminApiError): void }) {
+  const reloadGeneration = useRef(0);
+  const generation = reloadGeneration.current;
   const [refresh, setRefresh] = useState(0);
+  const [roleReset, setRoleReset] = useState(0);
+  const [permissionReset, setPermissionReset] = useState(0);
   const [saved, setSaved] = useState<AdminCustomerDetail | null>(null);
   const query = useAdminQuery<AdminCustomerDetail>(`/api/admin/customers/${encodeURIComponent(id)}`, refresh, onAuthError);
   const customer = (saved ?? query.data)?.customer;
 
   function reload() {
+    reloadGeneration.current += 1;
     setSaved(null);
     setRefresh((value) => value + 1);
   }
@@ -321,14 +373,16 @@ function CustomerDetail({ id, onBack, onAuthError }: { id: string; onBack(): voi
               <Initial name={customer.name} large />
               <div><h1>{customer.name}</h1><p>{formatRole(customer.role)}{customer.username && ` · ${customer.username}`}</p></div>
             </div>
-            {saved && <p className="mg-admin-notice success" role="status">계정 유형을 변경했습니다.</p>}
+            {saved && <p className="mg-admin-notice success" role="status">회원 정보를 변경했습니다.</p>}
             <dl className="mg-admin-definition">
               <div><dt>아이디</dt><dd>{customer.username || "—"}</dd></div>
               <div><dt>가입일</dt><dd>{formatDate(customer.createdAt)}</dd></div>
+              <div><dt>관리자 권한</dt><dd>{customer.isOwner ? "소유자 · 관리자" : customer.isAdmin ? "관리자" : "일반 회원"}</dd></div>
               <div><dt>전화번호 인증</dt><dd>{customer.phoneVerified ? "인증 완료" : "미인증"}</dd></div>
               <div><dt>이용권</dt><dd><EntitlementDescription entitlement={customer.entitlement} /></dd></div>
             </dl>
-            <RoleForm key={customer.revision} customer={customer} onSaved={setSaved} onReload={reload} onAuthError={onAuthError} />
+            <RoleForm key={`role:${customer.id}:${refresh}:${roleReset}`} customer={customer} onSaved={data => { if (generation !== reloadGeneration.current) return; setSaved(data); setRoleReset(value => value + 1); }} onReload={reload} onAuthError={onAuthError} />
+            <AdminPermissionForm key={`admin:${customer.id}:${refresh}:${permissionReset}`} customer={customer} onSaved={data => { if (generation !== reloadGeneration.current) return; setSaved(data); setPermissionReset(value => value + 1); }} onReload={reload} onAuthError={onAuthError} />
           </>
         ) : <QueryState loading={query.loading} error={query.error} onRetry={reload} />}
       </section>
@@ -349,14 +403,21 @@ function AiPolicyForm({ initial, refresh, onAuthError }: { initial: AiAdminState
     setError("");
     setNotice("");
     try {
-      const next = await adminRequest<AiAdminState>(stop ? "/api/admin/ai/stop" : "/api/admin/ai", {
+      const next = await adminRequest<Pick<AiAdminState, "paused" | "userDailyLimit" | "globalDailyLimit" | "dailyBudgetUsd" | "totalBudgetUsd" | "revision">>(stop ? "/api/admin/ai/stop" : "/api/admin/ai", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: stop ? undefined : JSON.stringify({ revision: state.revision, paused: values?.get("paused") === "on",
           userDailyLimit: Number(values?.get("userDailyLimit")), globalDailyLimit: Number(values?.get("globalDailyLimit")),
           dailyBudgetUsd: Number(values?.get("dailyBudgetUsd")), totalBudgetUsd: Number(values?.get("totalBudgetUsd")) }),
       });
-      setState(next);
+      setState(current => ({ ...current, ...next }));
       setNotice(stop ? "새 AI 첨삭 요청을 중지했습니다." : "AI 사용 설정을 저장했습니다.");
+      try {
+        const usage = await adminRequest<AiAdminState>("/api/admin/ai");
+        setState(current => ({ ...current, configured: usage.configured, day: usage.day, today: usage.today, total: usage.total }));
+      } catch (cause) {
+        if (cause instanceof AdminApiError && isAccessError(cause)) onAuthError(cause);
+        else setError("설정은 저장되었습니다. 사용량을 불러오지 못했으니 새로고침해 주세요.");
+      }
     } catch (cause) {
       if (cause instanceof AdminApiError && isAccessError(cause)) onAuthError(cause);
       else setError(cause instanceof Error ? cause.message : "AI 설정을 저장하지 못했습니다.");
@@ -367,15 +428,15 @@ function AiPolicyForm({ initial, refresh, onAuthError }: { initial: AiAdminState
     <section className="mg-admin-card mg-admin-detail" aria-label="AI 채점 설정">
       <div className="mg-admin-detail-head">
         <div><h2>AI 채점 설정</h2><p>{state.configured ? state.paused ? "관리자 중지 중" : "요청 허용 중" : "공급자 환경변수 설정 필요"}</p></div>
-        <button type="button" className="mg-admin-button" onClick={() => void save(true)} disabled={busy || state.paused}>AI 긴급 중지</button>
+        <button type="button" className="mg-admin-button" onClick={() => void save(true)} disabled={busy}>AI 긴급 중지</button>
       </div>
       <p className="mg-admin-hint">긴급 중지는 새 호출에 적용됩니다. 이미 Azure로 보낸 요청은 완료될 수 있습니다.</p>
       <form key={state.revision} className="mg-admin-role-form" onSubmit={event => { event.preventDefault(); void save(false, new FormData(event.currentTarget)); }}>
         <label><input type="checkbox" name="paused" defaultChecked={state.paused} disabled={busy} /> AI 첨삭 중지</label>
         <label className="mg-admin-field">사용자별 일일 횟수<input name="userDailyLimit" type="number" min={1} max={100} required defaultValue={state.userDailyLimit} disabled={busy} /></label>
         <label className="mg-admin-field">사이트 전체 일일 횟수<input name="globalDailyLimit" type="number" min={1} max={10000} required defaultValue={state.globalDailyLimit} disabled={busy} /></label>
-        <label className="mg-admin-field">일일 예산 (USD)<input name="dailyBudgetUsd" type="number" min="0.01" max={100} step="0.01" required defaultValue={state.dailyBudgetUsd} disabled={busy} /></label>
-        <label className="mg-admin-field">누적 예산 (USD)<input name="totalBudgetUsd" type="number" min="0.01" max={100} step="0.01" required defaultValue={state.totalBudgetUsd} disabled={busy} /></label>
+        <label className="mg-admin-field">일일 예산 (USD)<input name="dailyBudgetUsd" type="number" min="0.01" max={100} step="0.000001" required defaultValue={state.dailyBudgetUsd} disabled={busy} /></label>
+        <label className="mg-admin-field">누적 예산 (USD)<input name="totalBudgetUsd" type="number" min="0.01" max={100} step="0.000001" required defaultValue={state.totalBudgetUsd} disabled={busy} /></label>
         <div className="mg-admin-actions">
           <button type="submit" className="mg-admin-button primary" disabled={busy}>설정 저장</button>
           <button type="button" className="mg-admin-button" disabled={busy} onClick={refresh}>새로고침</button>

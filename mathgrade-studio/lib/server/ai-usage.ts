@@ -16,22 +16,22 @@ export async function aiPolicy(db: D1Database): Promise<Policy> {
 
 export async function aiAdminState(db: D1Database, configured: boolean): Promise<AiAdminState> {
   const day = seoulDay();
-  const [policy, today, total] = await Promise.all([aiPolicy(db), aiTotals(db, day), aiTotals(db)]);
-  return { ...policy, configured, day, today, total };
-}
-
-function aiTotals(db: D1Database, day?: string) {
-  const statement = db.prepare(`SELECT COUNT(*) AS attempts,
+  const totals = `COUNT(*) AS attempts,
     COUNT(CASE WHEN outcome = 'completed' THEN 1 END) AS completed,
     COALESCE(SUM(input_tokens), 0) AS inputTokens, COALESCE(SUM(cached_input_tokens), 0) AS cachedInputTokens,
     COALESCE(SUM(output_tokens), 0) AS outputTokens,
     COALESCE(SUM(estimated_cost_microusd), 0) / 1000000.0 AS estimatedUsd,
     COALESCE(SUM(CASE WHEN estimated_cost_microusd IS NULL THEN reserved_cost_microusd END), 0) / 1000000.0 AS reservedUsd
-    FROM product_ai_attempts ${day ? "WHERE day = ?" : ""}`);
-  return (day ? statement.bind(day) : statement).first<AiAdminState["today"]>().then(row => row!);
+    FROM product_ai_attempts`;
+  const [policy, usage] = await Promise.all([aiPolicy(db), db.prepare(`
+    SELECT 'today' AS period, ${totals} WHERE day = ?
+    UNION ALL SELECT 'total' AS period, ${totals}`).bind(day)
+    .all<AiAdminState["today"] & { period: "today" | "total" }>()]);
+  const [{ period: _today, ...today }, { period: _total, ...total }] = usage.results;
+  return { ...policy, configured, day, today, total };
 }
 
-export async function updateAiPolicy(db: D1Database, actor: string, body: Record<string, unknown>): Promise<void> {
+export async function updateAiPolicy(db: D1Database, actor: string, body: Record<string, unknown>): Promise<Policy> {
   const { paused, revision } = body;
   if (typeof paused !== "boolean" || !Number.isSafeInteger(revision)) throw new HttpError(400, "AI 중지 여부와 설정 버전을 확인하세요.");
   const userLimit = finiteNumber(body.userDailyLimit, "사용자별 일일 한도", 1, 100);
@@ -42,13 +42,18 @@ export async function updateAiPolicy(db: D1Database, actor: string, body: Record
   if (dailyBudget > totalBudget) throw new HttpError(400, "일일 예산은 누적 예산 이하여야 합니다.");
   const write = await db.prepare(`UPDATE product_ai_policy SET paused = ?, user_daily_limit = ?, global_daily_limit = ?,
     daily_budget_microusd = ?, total_budget_microusd = ?, revision = revision + 1, updated_by = ?, updated_at = ?
-    WHERE id = 1 AND revision = ?`).bind(Number(paused), userLimit, globalLimit, dailyBudget, totalBudget, actor, new Date().toISOString(), revision).run();
-  if (!write.meta.changes) throw new HttpError(409, "AI 설정이 변경되었습니다. 최신 설정을 불러오세요.", "REVISION_CONFLICT");
+    WHERE id = 1 AND revision = ? RETURNING ${policyColumns}`)
+    .bind(Number(paused), userLimit, globalLimit, dailyBudget, totalBudget, actor, new Date().toISOString(), revision)
+    .first<Omit<Policy, "paused"> & { paused: number }>();
+  if (!write) throw new HttpError(409, "AI 설정이 변경되었습니다. 최신 설정을 불러오세요.", "REVISION_CONFLICT");
+  return { ...write, paused: Boolean(write.paused) };
 }
 
-export async function stopAi(db: D1Database, actor: string): Promise<void> {
-  await db.prepare("UPDATE product_ai_policy SET paused = 1, revision = revision + 1, updated_by = ?, updated_at = ? WHERE id = 1")
-    .bind(actor, new Date().toISOString()).run();
+export async function stopAi(db: D1Database, actor: string): Promise<Policy> {
+  const write = await db.prepare(`UPDATE product_ai_policy SET paused = 1, revision = revision + 1, updated_by = ?, updated_at = ? WHERE id = 1 RETURNING ${policyColumns}`)
+    .bind(actor, new Date().toISOString()).first<Omit<Policy, "paused"> & { paused: number }>();
+  if (!write) throw new HttpError(503, "AI 사용 정책을 준비 중입니다.", "AI_POLICY_UNAVAILABLE");
+  return { ...write, paused: Boolean(write.paused) };
 }
 
 export function aiPaused(): HttpError {
