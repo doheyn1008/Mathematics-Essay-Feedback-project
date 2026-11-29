@@ -85,6 +85,13 @@
       "when": 1795392000000,
       "tag": "0011_delegated_administrators",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1795893811147,
+      "tag": "0012_ai_grading",
+      "breakpoints": true
     }
   ]
 }

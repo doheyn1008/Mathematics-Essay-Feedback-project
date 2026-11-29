@@ -39,3 +39,17 @@ export type AdminCustomerDetail = {
     } | null;
   };
 };
+type AiTotals = { attempts: number; completed: number; inputTokens: number; cachedInputTokens: number; outputTokens: number; estimatedUsd: number; reservedUsd: number };
+
+export type AiAdminState = {
+  configured: boolean;
+  paused: boolean;
+  userDailyLimit: number;
+  globalDailyLimit: number;
+  dailyBudgetUsd: number;
+  totalBudgetUsd: number;
+  revision: number;
+  day: string;
+  today: AiTotals;
+  total: AiTotals;
+};

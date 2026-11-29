@@ -37,7 +37,7 @@ npm start
 
 ## 2. 환경변수와 실제 배포
 
-OAuth 등 연결을 사용하는 경우 `wrangler secret put GOOGLE_CLIENT_ID`, `wrangler secret put GOOGLE_CLIENT_SECRET`처럼 필요한 값만 등록합니다. 로컬 값은 무시되는 `.dev.vars`에 둡니다. Google·카카오 콜백은 `https://실제주소/api/product/auth/google/callback`, `.../kakao/callback`입니다. 도메인을 바꾸면 제공자에 등록한 콜백도 갱신합니다. AI·SMS·결제는 키를 등록하는 것만으로 구현되지 않으며 기존 미연결 기능의 후속 작업이 필요합니다.
+OAuth 등 연결을 사용하는 경우 `wrangler secret put GOOGLE_CLIENT_ID`, `wrangler secret put GOOGLE_CLIENT_SECRET`처럼 필요한 값만 등록합니다. 로컬 값은 무시되는 `.dev.vars`에 둡니다. Google·카카오 콜백은 `https://실제주소/api/product/auth/google/callback`, `.../kakao/callback`입니다. 도메인을 바꾸면 제공자에 등록한 콜백도 갱신합니다. Azure 채점은 [AI 채점 운영 안내](AZURE_OPENAI_GRADING.md)에 따라 D1 마이그레이션, 키 등록과 관리자 활성화를 진행합니다. SMS와 결제는 운영 연결이 필요합니다.
 
 ```sh
 npm run db:migrate:remote

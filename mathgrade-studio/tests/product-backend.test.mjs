@@ -17,6 +17,7 @@ const serverModules = (await readdir(join(appDir, 'lib/server'))).filter(name =>
 for (const filename of ['../exam-difficulty.ts', ...serverModules]) {
   const source = (await readFile(join(appDir, 'lib/server', filename), 'utf8'))
     .replace(/from "cloudflare:workers"/g, 'from "./env.mjs"')
+    .replace('from "zod"', `from ${JSON.stringify(import.meta.resolve('zod'))}`)
     .replace('from "../exam-difficulty"', 'from "./exam-difficulty.mjs"')
     .replace(/from "\.\/([^".]+)"/g, 'from "./$1.mjs"');
   await writeFile(join(scratch, filename.split('/').at(-1).replace(/\.ts$/, '.mjs')), ts.transpileModule(source, {
@@ -25,7 +26,7 @@ for (const filename of ['../exam-difficulty.ts', ...serverModules]) {
 }
 const { routeApi } = await import(pathToFileURL(join(scratch, 'api-router.mjs')));
 const { ingestAnalysisResult } = await import(pathToFileURL(join(scratch, 'product-service.mjs')));
-const { prepareAnalysisInput } = await import(pathToFileURL(join(scratch, 'product-analysis.mjs')));
+const { prepareAnalysisInput, providerInput } = await import(pathToFileURL(join(scratch, 'product-analysis.mjs')));
 const migrations = await Promise.all((await readdir(join(appDir, 'drizzle'))).filter(name => name.endsWith('.sql')).sort().map(name => readFile(join(appDir, 'drizzle', name), 'utf8')));
 after(async () => { delete globalThis.__productBackendTestEnv; await rm(scratch, { recursive: true, force: true }); });
 
@@ -131,6 +132,240 @@ function fixture(t) {
 function result(items=[{id:'q1',label:'1번',maxScore:10},{id:'q2',label:'2번',maxScore:20}],summary='수학적 근거를 보완하세요.') {
   return {items:items.map(item=>({itemId:item.id,label:item.label,score:item.maxScore-1,maxScore:item.maxScore,evidence:'조건 확인',feedback:'이유를 명시하세요.',solution:'독립 풀이 검토 내용',uncertainty:''})),total:0,maximum:0,summary,questionResponse:'조건의 근거가 빠져 감점했습니다.',basis:'general',uncertainties:[]};
 }
+
+const azureUsage = { input_tokens: 110, input_tokens_details: { cached_tokens: 10 }, output_tokens: 50 };
+function azureResponse(examResult = result(), overrides = {}) {
+  const { items, summary, questionResponse, basis, uncertainties } = examResult;
+  return Response.json({ status: 'completed', usage: azureUsage, output: [
+    { type: 'reasoning', summary: [] },
+    { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: JSON.stringify({ items, summary, questionResponse, basis, uncertainties }) }] },
+  ], ...overrides });
+}
+
+function mockAzure(t, handler) {
+  runtime.AZURE_OPENAI_API_KEY = 'unit-test-placeholder';
+  return t.mock.method(globalThis, 'fetch', handler).mock;
+}
+
+test('Azure grades text and inline images/PDF through the existing teacher review and billing flow', async t => {
+  const f = fixture(t);
+  const { work } = await f.base();
+  const image = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const submission = await f.submit('student', work.id, { answerText: '정의역을 나누어 해를 확인합니다.' }, [{ role: 'answer', type: 'image/png', bytes: image }]);
+  const fetchMock = mockAzure(t, async (url, request) => {
+    assert.equal(String(url), 'https://qed-it-kr-ai.openai.azure.com/openai/v1/responses');
+    assert.equal(request.headers['api-key'], 'unit-test-placeholder');
+    assert.equal(request.redirect, 'error');
+    const payload = JSON.parse(request.body);
+    assert.equal(payload.model, 'qed-mini');
+    assert.equal(payload.store, false);
+    assert.ok(payload.max_output_tokens <= 8192);
+    assert.equal(payload.text.format.strict, true);
+    const content = payload.input[0].content;
+    assert.deepEqual(JSON.parse(content[0].text).answerText, submission.answerText);
+    assert.ok(content.some(part => part.type === 'input_file' && part.file_data.startsWith('data:application/pdf;base64,')));
+    assert.ok(content.some(part => part.type === 'input_image' && part.image_url === `data:image/png;base64,${Buffer.from(image).toString('base64')}`));
+    assert.ok(!request.body.includes(submission.studentName));
+    return azureResponse();
+  });
+  const path = `submissions/${submission.id}/analyze`;
+  assert.equal((await f.call(path, 'outsider', { revision: 1 })).status, 403);
+  assert.equal((await f.call(path, 'student', { revision: 1 })).value.code, 'AI_PAUSED');
+  assert.equal(fetchMock.callCount(), 0);
+  f.sqlite.exec('UPDATE product_ai_policy SET paused = 0');
+  assert.equal((await f.ok('state', 'student')).capabilities.aiConfigured, true);
+  const graded = await f.ok(path, 'student', { revision: 1 });
+  assert.equal(graded.submission.processing, 'completed');
+  assert.equal(graded.submission.latestVersion, null);
+  const teacher = await f.ok(`submissions/${submission.id}`, 'teacher');
+  assert.equal(teacher.submission.latestVersion.result.total, 28);
+  assert.equal(teacher.submission.latestVersion.result.maximum, 30);
+  assert.equal((await f.ok('state', 'teacher')).entitlement.used, 1);
+  const usage = f.sqlite.prepare('SELECT outcome, input_tokens, cached_input_tokens, output_tokens, estimated_cost_microusd FROM product_ai_attempts').get();
+  assert.deepEqual({ ...usage }, { outcome: 'completed', input_tokens: 110, cached_input_tokens: 10, output_tokens: 50, estimated_cost_microusd: 126 });
+  assert.equal((await f.call(path, 'student', { revision: 2 })).value.code, 'ANALYSIS_ALREADY_COMPLETED');
+  assert.equal(fetchMock.callCount(), 1);
+});
+
+test('text-only submissions publish a validated result and text revisions preserve the original', async t => {
+  const f = fixture(t);
+  await f.register('personal', 'personal', true);
+  const fetchMock = mockAzure(t, async (_url, request) => {
+    const content = JSON.parse(request.body).input[0].content;
+    assert.equal(content.length, 1);
+    assert.equal(JSON.parse(content[0].text).problemText, 'x^2=4의 해를 구하세요.');
+    return azureResponse(result([{ id: '1', label: '1번', maxScore: 10 }]));
+  });
+  f.sqlite.exec('UPDATE product_ai_policy SET paused = 0');
+  const submitted = await f.ok('submissions', 'personal', { clientRequestId: 'text-only', title: '함수', problemText: 'x^2=4의 해를 구하세요.', answerText: 'x=2' }, 201);
+  const id = submitted.submission.id;
+  const graded = await f.ok(`submissions/${id}/analyze`, 'personal', { revision: 1 });
+  assert.equal(graded.submission.latestVersion.result.total, 9);
+  assert.equal(graded.submission.latestVersion.published, true);
+  await f.ok(`submissions/${id}/materials`, 'personal', { revision: 2, clientRequestId: 'text-revised', retainedFileIds: [], answerText: 'x=±2' });
+  const record = await f.ok(`submissions/${id}`, 'personal');
+  assert.equal(record.submission.answerText, 'x=±2');
+  assert.deepEqual(record.materials.map(material => material.answerText), ['x=±2', 'x=2']);
+  assert.equal(fetchMock.callCount(), 1);
+});
+
+test('Azure failures return safe errors without retries and record billed or unresolved usage', async t => {
+  const f = fixture(t);
+  await f.register('personal', 'personal', true);
+  const submission = (await f.ok('submissions', 'personal', { clientRequestId: 'failures', title: '문제', problemText: '1+1', answerText: '2' }, 201)).submission;
+  const path = `submissions/${submission.id}/analyze`;
+  f.sqlite.exec('UPDATE product_ai_policy SET paused = 0, user_daily_limit = 10');
+  const replies = [
+    () => new Response('private upstream body', { status: 429, headers: { 'retry-after-ms': '2200' } }),
+    () => new Response('private upstream body', { status: 500 }),
+    () => azureResponse(result(), { status: 'incomplete' }),
+    () => azureResponse(result(), { output: [{ type: 'message', role: 'assistant', content: [{ type: 'refusal', refusal: 'private reason' }] }] }),
+    () => azureResponse(result(), { output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '{}' }] }] }),
+    () => azureResponse({ ...result(), items: [{ ...result().items[0], score: 20 }] }),
+  ];
+  const controller = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', (ms) => { assert.equal(ms, 45_000); return controller.signal; });
+  const fetchMock = mockAzure(t, async (_url, request) => {
+    if (replies.length) return replies.shift()();
+    controller.abort();
+    request.signal.throwIfAborted();
+  });
+  const expected = [[429, 'AI_RATE_LIMITED'], [502, 'AI_PROVIDER_FAILURE'], [502, 'AI_INCOMPLETE'], [422, 'AI_REFUSED'],
+    [502, 'AI_INVALID_RESPONSE'], [502, 'AI_INVALID_RESPONSE'], [504, 'AI_TIMEOUT']];
+  for (const [status, code] of expected) {
+    const response = await f.call(path, 'personal', { revision: 1 });
+    assert.equal(response.status, status);
+    assert.equal(response.value.code, code);
+    assert.ok(!JSON.stringify(response.value).includes('private'));
+    if (status === 429) assert.equal(response.headers.get('retry-after'), '3');
+  }
+  const usage = f.sqlite.prepare('SELECT estimated_cost_microusd AS cost FROM product_ai_attempts ORDER BY rowid').all();
+  assert.deepEqual(usage.map(row => row.cost), [0, null, 126, 126, 126, 126, null]);
+  assert.equal((await f.ok('state', 'personal')).entitlement.used, 0);
+  assert.equal((await f.ok(`submissions/${submission.id}`, 'personal')).versions.length, 0);
+  assert.equal(fetchMock.callCount(), expected.length);
+});
+
+test('AI admission enforces concurrent duplicate, daily user, global and budget limits before fetch', async t => {
+  const f = fixture(t);
+  await f.register('one', 'personal', true);
+  await f.register('two', 'personal', true);
+  const submitText = async (user, key) => (await f.ok('submissions', user, { clientRequestId: key, title: '문제', problemText: '1+1', answerText: '2' }, 201)).submission.id;
+  const first = await submitText('one', 'first');
+  const second = await submitText('one', 'second');
+  const other = await submitText('two', 'other');
+  const analyze = (id, user) => f.call(`submissions/${id}/analyze`, user, { revision: 1 });
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const fetchMock = mockAzure(t, async () => { started.resolve(); await release.promise; return azureResponse(); });
+  f.sqlite.exec('UPDATE product_ai_policy SET paused = 0, user_daily_limit = 1, daily_budget_microusd = 100000');
+  const pending = analyze(first, 'one');
+  try {
+    await Promise.race([started.promise, pending.then(response => assert.fail(JSON.stringify(response.value)))]);
+    assert.equal((await analyze(first, 'one')).value.code, 'AI_IN_PROGRESS');
+    assert.equal((await analyze(second, 'one')).value.code, 'AI_USER_DAILY_LIMIT');
+    assert.equal((await analyze(other, 'two')).value.code, 'AI_BUDGET_LIMIT');
+    f.sqlite.exec('UPDATE product_ai_policy SET daily_budget_microusd = 2000000, global_daily_limit = 1');
+    assert.equal((await analyze(other, 'two')).value.code, 'AI_GLOBAL_DAILY_LIMIT');
+  } finally { release.resolve(); }
+  assert.equal((await pending).status, 200);
+  f.sqlite.exec("UPDATE product_ai_attempts SET day = '2000-01-01'; UPDATE product_ai_policy SET total_budget_microusd = 84000");
+  assert.equal((await analyze(second, 'one')).value.code, 'AI_BUDGET_LIMIT');
+  assert.equal(fetchMock.callCount(), 1);
+});
+
+test('Workers owner can update AI limits and stop new calls, with revision and origin checks', async t => {
+  const f = fixture(t);
+  runtime.DEPLOYMENT_TARGET = 'cloudflare';
+  runtime.ADMIN_OWNER_USER_ID = 'owner';
+  runtime.ADMIN_SITE_ORIGIN = 'https://example.test';
+  const owner = { cookie: await f.sessionCookie('owner'), standalone: true };
+  const member = { cookie: await f.sessionCookie('member'), standalone: true };
+  const path = '/api/admin/ai';
+  const before = await f.call(path, null, undefined, owner);
+  assert.equal(before.status, 200);
+  assert.equal(before.value.paused, true);
+  assert.equal(before.value.totalBudgetUsd, 90);
+  assert.equal((await f.call(path, null, undefined, member)).status, 403);
+  const policy = { paused: false, revision: before.value.revision, userDailyLimit: 2, globalDailyLimit: 5, dailyBudgetUsd: .5, totalBudgetUsd: 4 };
+  assert.equal((await f.call(path, null, policy, { ...owner, origin: 'https://other.test' })).status, 403);
+  assert.equal((await f.call(path, null, policy, owner)).value.paused, false);
+  const stopped = await f.call(`${path}/stop`, null, {}, owner);
+  assert.equal(stopped.value.paused, true);
+  assert.equal(stopped.value.userDailyLimit, 2);
+  assert.equal((await f.call(path, null, { ...policy, revision: policy.revision + 1 }, owner)).status, 409);
+  assert.equal((await f.call(path, null, undefined, owner)).value.today.attempts, 0);
+});
+
+test('AI policy writes acknowledge the committed revision even when usage reporting is unavailable', async t => {
+  const f = fixture(t);
+  runtime.DEPLOYMENT_TARGET = 'cloudflare'; runtime.ADMIN_OWNER_USER_ID = 'owner'; runtime.ADMIN_SITE_ORIGIN = 'https://example.test';
+  const owner = { cookie: await f.sessionCookie('owner'), standalone: true };
+  const prepare = f.db.prepare;
+  f.db.prepare = sql => {
+    if (sql.includes('FROM product_ai_attempts')) throw new Error('usage reporting unavailable');
+    return prepare(sql);
+  };
+  const policy = { paused: false, revision: 1, userDailyLimit: 2, globalDailyLimit: 5, dailyBudgetUsd: 1.234567, totalBudgetUsd: 4.123456 };
+  const saved = await f.call('/api/admin/ai', null, policy, owner);
+  assert.equal(saved.status, 200, JSON.stringify(saved.value));
+  assert.equal(saved.value.revision, 2);
+  assert.equal(saved.value.dailyBudgetUsd, 1.234567);
+  assert.equal(saved.value.totalBudgetUsd, 4.123456);
+  assert.equal('today' in saved.value, false);
+  const stopped = await f.call('/api/admin/ai/stop', null, {}, owner);
+  assert.equal(stopped.status, 200);
+  assert.equal(stopped.value.paused, true);
+  assert.equal(stopped.value.revision, 3);
+  assert.equal((await f.call('/api/admin/ai', null, { ...policy, revision: stopped.value.revision }, owner)).status, 200);
+});
+
+test('daily and cumulative AI usage stay consistent across a concurrent insert', async t => {
+  const f = fixture(t);
+  runtime.DEPLOYMENT_TARGET = 'cloudflare'; runtime.ADMIN_OWNER_USER_ID = 'owner'; runtime.ADMIN_SITE_ORIGIN = 'https://example.test';
+  const owner = { cookie: await f.sessionCookie('owner'), standalone: true };
+  const { day } = (await f.call('/api/admin/ai', null, undefined, owner)).value;
+  const insert = id => f.sqlite.prepare(`INSERT INTO product_ai_attempts
+    (id,submission_id,student_id,actor_id,payer_id,funding,day,started_at,lease_until,provider,deployment,reserved_cost_microusd)
+    VALUES (?, 'submission','student','student','student','entitlement',?,?,?,'test','test',1000)`)
+    .run(id, day, timestamp, timestamp);
+  insert('first');
+  const prepare = f.db.prepare;
+  let usageQueries = 0;
+  f.db.prepare = sql => {
+    if (sql.includes('FROM product_ai_attempts') && ++usageQueries === 2) insert('concurrent');
+    return prepare(sql);
+  };
+  const response = await f.call('/api/admin/ai', null, undefined, owner);
+  assert.equal(response.status, 200);
+  assert.equal(response.value.today.attempts, response.value.total.attempts);
+  assert.equal(response.value.today.reservedUsd, response.value.total.reservedUsd);
+});
+
+test('a teacher removed during result ingestion cannot receive unpublished AI feedback', async t => {
+  const f = fixture(t);
+  const { room, work } = await f.base();
+  await f.register('co-teacher', 'teacher', true);
+  await f.ok('classes/join', 'co-teacher', { code: room.teacherCode });
+  const submission = await f.submit('student', work.id);
+  mockAzure(t, async () => azureResponse(result(undefined, 'private-unpublished-feedback')));
+  f.sqlite.exec('UPDATE product_ai_policy SET paused=0');
+  const batch = f.db.batch.bind(f.db);
+  f.db.batch = async statements => {
+    const value = await batch(statements);
+    if (statements.some(entry => entry.sql.includes('INSERT INTO product_versions'))) {
+      f.sqlite.prepare('DELETE FROM product_members WHERE class_id=? AND user_id=?').run(room.id, 'co-teacher');
+    }
+    return value;
+  };
+  const response = await f.call(`submissions/${submission.id}/analyze`, 'co-teacher', { revision: 1 });
+  assert.equal(response.status, 403);
+  assert.equal(response.value.code, 'SUBMISSION_ACCESS_DENIED');
+  assert.ok(!JSON.stringify(response.value).includes('private-unpublished-feedback'));
+  const retained = (await f.ok(`submissions/${submission.id}`, 'teacher')).submission;
+  assert.equal(retained.latestVersion.published, false);
+  assert.equal(retained.latestVersion.result.summary, 'private-unpublished-feedback');
+});
 
 test('account types are immutable; paid grants cannot be obtained through public routes or legacy modes',async t=>{
   const f=fixture(t);
@@ -256,6 +491,10 @@ test('exam difficulty guides analysis from the assigned revision without changin
   assert.match(input.difficultyGuidance, /경계·예외/);
   assert.match(input.instructions, /채점기준과 배점을 우선 적용/);
   assert.equal(input.items[0].criteria, '공식 부분점수 기준');
+  const sent = JSON.parse((await providerInput(f.db, runtime.BUCKET, privateSnapshot)).text);
+  assert.equal(sent.difficulty, 'advanced');
+  assert.match(sent.difficultyGuidance, /경계·예외/);
+  assert.match(sent.instructions, /채점기준과 배점을 우선 적용/);
 
   const accepted = await f.ok(`submissions/${submission.id}/review`, 'teacher', {
     revision: 1, publish: true, result: { ...result(), basis: 'provided' },
