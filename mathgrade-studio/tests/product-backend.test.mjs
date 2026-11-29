@@ -14,11 +14,12 @@ const runtime = {};
 globalThis.__productBackendTestEnv = runtime;
 await writeFile(join(scratch, 'env.mjs'), 'export const env = globalThis.__productBackendTestEnv;');
 const serverModules = (await readdir(join(appDir, 'lib/server'))).filter(name => name.endsWith('.ts'));
-for (const filename of ['../exam-difficulty.ts', ...serverModules]) {
+for (const filename of ['../exam-difficulty.ts', '../ai-attachment-limits.ts', ...serverModules]) {
   const source = (await readFile(join(appDir, 'lib/server', filename), 'utf8'))
     .replace(/from "cloudflare:workers"/g, 'from "./env.mjs"')
     .replace('from "zod"', `from ${JSON.stringify(import.meta.resolve('zod'))}`)
     .replace('from "../exam-difficulty"', 'from "./exam-difficulty.mjs"')
+    .replace('from "../ai-attachment-limits"', 'from "./ai-attachment-limits.mjs"')
     .replace(/from "\.\/([^".]+)"/g, 'from "./$1.mjs"');
   await writeFile(join(scratch, filename.split('/').at(-1).replace(/\.ts$/, '.mjs')), ts.transpileModule(source, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
@@ -61,7 +62,19 @@ function fixture(t) {
   runtime.BUCKET = {
     async put(key, bytes) { objects.set(key,new Uint8Array(bytes)); },
     async delete(key) { objects.delete(key); },
-    async get(key) { const bytes = objects.get(key); return bytes ? { body: bytes.slice(), async arrayBuffer() { return bytes.slice().buffer; } } : null; },
+    async head(key) { const bytes = objects.get(key); return bytes ? { size: bytes.byteLength, etag: key } : null; },
+    async get(key) {
+      const bytes = objects.get(key);
+      if (!bytes) return null;
+      let offset = 0;
+      const body = new ReadableStream({ pull(controller) {
+        if (offset === bytes.length) { controller.close(); return; }
+        const chunk = bytes.subarray(offset, offset + 65_536);
+        controller.enqueue(chunk);
+        offset += chunk.byteLength;
+      } });
+      return { body, async arrayBuffer() { return bytes.slice().buffer; } };
+    },
   };
   t.after(() => sqlite.close());
   async function call(path,user,body,options={}) {
@@ -156,7 +169,8 @@ test('Azure grades text and inline images/PDF through the existing teacher revie
     assert.equal(String(url), 'https://qed-it-kr-ai.openai.azure.com/openai/v1/responses');
     assert.equal(request.headers['api-key'], 'unit-test-placeholder');
     assert.equal(request.redirect, 'error');
-    const payload = JSON.parse(request.body);
+    const body = await new Response(request.body).text();
+    const payload = JSON.parse(body);
     assert.equal(payload.model, 'qed-mini');
     assert.equal(payload.store, false);
     assert.ok(payload.max_output_tokens <= 8192);
@@ -165,7 +179,7 @@ test('Azure grades text and inline images/PDF through the existing teacher revie
     assert.deepEqual(JSON.parse(content[0].text).answerText, submission.answerText);
     assert.ok(content.some(part => part.type === 'input_file' && part.file_data.startsWith('data:application/pdf;base64,')));
     assert.ok(content.some(part => part.type === 'input_image' && part.image_url === `data:image/png;base64,${Buffer.from(image).toString('base64')}`));
-    assert.ok(!request.body.includes(submission.studentName));
+    assert.ok(!body.includes(submission.studentName));
     return azureResponse();
   });
   const path = `submissions/${submission.id}/analyze`;
@@ -187,11 +201,114 @@ test('Azure grades text and inline images/PDF through the existing teacher revie
   assert.equal(fetchMock.callCount(), 1);
 });
 
+test('Azure streams a 12 MiB PDF and more than 12 combined attachments in one request', async t => {
+  const f = fixture(t);
+  const { room } = await f.base();
+  const pdf = Buffer.alloc(12 * 1024 * 1024 + 2, 0xa9);
+  pdf.write('%PDF-1.7');
+  const paper = await f.exam('teacher', room.id, {}, [
+    { role: 'problem', bytes: pdf },
+    ...Array.from({ length: 11 }, () => ({ role: 'solution' })),
+  ]);
+  const work = await f.assignment(room.id, paper.id);
+  const submission = await f.submit('student', work.id, {}, [{ role: 'answer' }, { role: 'answer' }]);
+  const previous = globalThis.FixedLengthStream;
+  globalThis.FixedLengthStream = class extends TransformStream {
+    constructor(expected) {
+      let actual = 0;
+      super({
+        transform(chunk, controller) { actual += chunk.byteLength; controller.enqueue(chunk); },
+        flush() { assert.equal(actual, expected); },
+      });
+    }
+  };
+  t.after(() => { if (previous) globalThis.FixedLengthStream = previous; else delete globalThis.FixedLengthStream; });
+  const fetchMock = mockAzure(t, async (_url, request) => {
+    assert.ok(request.body instanceof ReadableStream);
+    const payload = await new Response(request.body).json();
+    const files = payload.input[0].content.filter(part => part.type === 'input_file');
+    assert.equal(files.length, 14);
+    const [mime, encoded] = files[0].file_data.split(',');
+    assert.equal(mime, 'data:application/pdf;base64');
+    assert.ok(Buffer.from(encoded, 'base64').equals(pdf));
+    return azureResponse();
+  });
+  f.sqlite.exec('UPDATE product_ai_policy SET paused = 0');
+  const analysis = await f.ok(`submissions/${submission.id}/analyze`, 'student', { revision: 1 });
+  assert.equal(analysis.submission.processing, 'completed');
+  assert.equal(fetchMock.callCount(), 1);
+});
+
+test('AI attachment sizes above 50 MB are reported before any quota or Azure request is used', async t => {
+  const f = fixture(t);
+  await f.register('personal', 'personal', true);
+  const submission = await f.submit('personal', undefined, { title: '문제', problemText: '1+1' }, Array.from({ length: 4 }, () => ({ role: 'answer' })));
+  for (const file of submission.files) file.size = 13_100_001;
+  f.sqlite.prepare('UPDATE product_submissions SET data = ? WHERE id = ?').run(JSON.stringify(submission), submission.id);
+  f.sqlite.exec('UPDATE product_ai_policy SET paused = 0');
+  const fetchMock = mockAzure(t, async () => assert.fail('Azure must not be called above the attachment limit'));
+  const response = await f.call(`submissions/${submission.id}/analyze`, 'personal', { revision: 1 });
+  assert.equal(response.status, 413);
+  assert.equal(response.value.code, 'AI_MATERIAL_TOO_LARGE');
+  assert.match(response.value.error, /50MB.*52\.40MB/);
+  assert.equal(f.sqlite.prepare('SELECT COUNT(*) AS attempts FROM product_ai_attempts').get().attempts, 0);
+  assert.equal(fetchMock.callCount(), 0);
+});
+
+for (const fixedLength of [false, true]) {
+  test(`aborting an AI upload cancels a pending R2 read (fixed length: ${fixedLength})`, async t => {
+    const f = fixture(t);
+    const { work } = await f.base();
+    const submission = await f.submit('student', work.id);
+    const key = f.sqlite.prepare('SELECT object_key FROM product_files WHERE id=?').get(submission.exam.files[0].id).object_key;
+    const started = Promise.withResolvers();
+    const cancelled = Promise.withResolvers();
+    let sourceController;
+    const get = runtime.BUCKET.get.bind(runtime.BUCKET);
+    runtime.BUCKET.get = async (path, options) => path !== key ? get(path, options) : {
+      body: new ReadableStream({
+        start(controller) { sourceController = controller; },
+        pull() { started.resolve(); return new Promise(() => {}); },
+        cancel() { cancelled.resolve(); },
+      }, { highWaterMark: 0 }),
+    };
+    const previous = globalThis.FixedLengthStream;
+    if (fixedLength) globalThis.FixedLengthStream = class extends TransformStream { constructor(_length) { super(); } };
+    else delete globalThis.FixedLengthStream;
+    t.after(() => { if (previous) globalThis.FixedLengthStream = previous; else delete globalThis.FixedLengthStream; });
+    const deadline = new AbortController();
+    t.mock.method(AbortSignal, 'timeout', () => deadline.signal);
+    let cancelRequest;
+    mockAzure(t, async (_url, request) => {
+      const reader = request.body.getReader();
+      void (async () => { while (!(await reader.read()).done) { /* Drain until the R2 read blocks. */ } })().catch(() => undefined);
+      await started.promise;
+      deadline.abort();
+      cancelRequest = reader.cancel(deadline.signal.reason).catch(() => undefined);
+      throw deadline.signal.reason;
+    });
+    f.sqlite.exec('UPDATE product_ai_policy SET paused=0');
+    let timer;
+    try {
+      const response = await f.call(`submissions/${submission.id}/analyze`, 'student', { revision: 1 });
+      assert.equal(response.status, 504);
+      assert.equal(response.value.code, 'AI_TIMEOUT');
+      await Promise.race([cancelled.promise, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('R2 read stayed open after request cancellation')), 1000);
+      })]);
+    } finally {
+      clearTimeout(timer);
+      try { sourceController?.close(); } catch { /* The cancellation already closed the source. */ }
+      await cancelRequest;
+    }
+  });
+}
+
 test('text-only submissions publish a validated result and text revisions preserve the original', async t => {
   const f = fixture(t);
   await f.register('personal', 'personal', true);
   const fetchMock = mockAzure(t, async (_url, request) => {
-    const content = JSON.parse(request.body).input[0].content;
+    const content = (await new Response(request.body).json()).input[0].content;
     assert.equal(content.length, 1);
     assert.equal(JSON.parse(content[0].text).problemText, 'x^2=4의 해를 구하세요.');
     return azureResponse(result([{ id: '1', label: '1번', maxScore: 10 }]));
