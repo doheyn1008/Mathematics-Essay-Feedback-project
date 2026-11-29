@@ -168,7 +168,7 @@ test('Azure grades text and inline images/PDF through the existing teacher revie
   const fetchMock = mockAzure(t, async (url, request) => {
     assert.equal(String(url), 'https://qed-it-kr-ai.openai.azure.com/openai/v1/responses');
     assert.equal(request.headers['api-key'], 'unit-test-placeholder');
-    assert.equal(request.redirect, 'error');
+    assert.equal(request.redirect, 'manual');
     const body = await new Response(request.body).text();
     const payload = JSON.parse(body);
     assert.equal(payload.model, 'qed-mini');
@@ -334,6 +334,7 @@ test('Azure failures return safe errors without retries and record billed or unr
   f.sqlite.exec('UPDATE product_ai_policy SET paused = 0, user_daily_limit = 10');
   const replies = [
     () => new Response('private upstream body', { status: 429, headers: { 'retry-after-ms': '2200' } }),
+    () => new Response(null, { status: 307, headers: { location: 'https://redirect.example.test/' } }),
     () => new Response('private upstream body', { status: 500 }),
     () => azureResponse(result(), { status: 'incomplete' }),
     () => azureResponse(result(), { output: [{ type: 'message', role: 'assistant', content: [{ type: 'refusal', refusal: 'private reason' }] }] }),
@@ -342,12 +343,14 @@ test('Azure failures return safe errors without retries and record billed or unr
   ];
   const controller = new AbortController();
   t.mock.method(AbortSignal, 'timeout', (ms) => { assert.equal(ms, 45_000); return controller.signal; });
-  const fetchMock = mockAzure(t, async (_url, request) => {
+  const fetchMock = mockAzure(t, async (url, request) => {
+    assert.equal(new URL(url).hostname, 'qed-it-kr-ai.openai.azure.com');
+    assert.equal(request.redirect, 'manual');
     if (replies.length) return replies.shift()();
     controller.abort();
     request.signal.throwIfAborted();
   });
-  const expected = [[429, 'AI_RATE_LIMITED'], [502, 'AI_PROVIDER_FAILURE'], [502, 'AI_INCOMPLETE'], [422, 'AI_REFUSED'],
+  const expected = [[429, 'AI_RATE_LIMITED'], [502, 'AI_PROVIDER_FAILURE'], [502, 'AI_PROVIDER_FAILURE'], [502, 'AI_INCOMPLETE'], [422, 'AI_REFUSED'],
     [502, 'AI_INVALID_RESPONSE'], [502, 'AI_INVALID_RESPONSE'], [504, 'AI_TIMEOUT']];
   for (const [status, code] of expected) {
     const response = await f.call(path, 'personal', { revision: 1 });
@@ -357,7 +360,7 @@ test('Azure failures return safe errors without retries and record billed or unr
     if (status === 429) assert.equal(response.headers.get('retry-after'), '3');
   }
   const usage = f.sqlite.prepare('SELECT estimated_cost_microusd AS cost FROM product_ai_attempts ORDER BY rowid').all();
-  assert.deepEqual(usage.map(row => row.cost), [0, null, 126, 126, 126, 126, null]);
+  assert.deepEqual(usage.map(row => row.cost), [0, null, null, 126, 126, 126, 126, null]);
   assert.equal((await f.ok('state', 'personal')).entitlement.used, 0);
   assert.equal((await f.ok(`submissions/${submission.id}`, 'personal')).versions.length, 0);
   assert.equal(fetchMock.callCount(), expected.length);
