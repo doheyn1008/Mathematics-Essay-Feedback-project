@@ -255,6 +255,55 @@ test('AI attachment sizes above 50 MB are reported before any quota or Azure req
   assert.equal(fetchMock.callCount(), 0);
 });
 
+for (const fixedLength of [false, true]) {
+  test(`aborting an AI upload cancels a pending R2 read (fixed length: ${fixedLength})`, async t => {
+    const f = fixture(t);
+    const { work } = await f.base();
+    const submission = await f.submit('student', work.id);
+    const key = f.sqlite.prepare('SELECT object_key FROM product_files WHERE id=?').get(submission.exam.files[0].id).object_key;
+    const started = Promise.withResolvers();
+    const cancelled = Promise.withResolvers();
+    let sourceController;
+    const get = runtime.BUCKET.get.bind(runtime.BUCKET);
+    runtime.BUCKET.get = async (path, options) => path !== key ? get(path, options) : {
+      body: new ReadableStream({
+        start(controller) { sourceController = controller; },
+        pull() { started.resolve(); return new Promise(() => {}); },
+        cancel() { cancelled.resolve(); },
+      }, { highWaterMark: 0 }),
+    };
+    const previous = globalThis.FixedLengthStream;
+    if (fixedLength) globalThis.FixedLengthStream = class extends TransformStream { constructor(_length) { super(); } };
+    else delete globalThis.FixedLengthStream;
+    t.after(() => { if (previous) globalThis.FixedLengthStream = previous; else delete globalThis.FixedLengthStream; });
+    const deadline = new AbortController();
+    t.mock.method(AbortSignal, 'timeout', () => deadline.signal);
+    let cancelRequest;
+    mockAzure(t, async (_url, request) => {
+      const reader = request.body.getReader();
+      void (async () => { while (!(await reader.read()).done) { /* Drain until the R2 read blocks. */ } })().catch(() => undefined);
+      await started.promise;
+      deadline.abort();
+      cancelRequest = reader.cancel(deadline.signal.reason).catch(() => undefined);
+      throw deadline.signal.reason;
+    });
+    f.sqlite.exec('UPDATE product_ai_policy SET paused=0');
+    let timer;
+    try {
+      const response = await f.call(`submissions/${submission.id}/analyze`, 'student', { revision: 1 });
+      assert.equal(response.status, 504);
+      assert.equal(response.value.code, 'AI_TIMEOUT');
+      await Promise.race([cancelled.promise, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('R2 read stayed open after request cancellation')), 1000);
+      })]);
+    } finally {
+      clearTimeout(timer);
+      try { sourceController?.close(); } catch { /* The cancellation already closed the source. */ }
+      await cancelRequest;
+    }
+  });
+}
+
 test('text-only submissions publish a validated result and text revisions preserve the original', async t => {
   const f = fixture(t);
   await f.register('personal', 'personal', true);

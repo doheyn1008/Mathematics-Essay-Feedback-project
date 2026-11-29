@@ -76,11 +76,18 @@ function retryAfterSeconds(headers: Headers): number | undefined {
   return Number.isFinite(seconds) ? Math.max(1, Math.min(86400, Math.ceil(seconds))) : undefined;
 }
 
-async function* base64Chunks(file: AiAttachment, encoder: TextEncoder) {
+type UploadState = { reader?: ReadableStreamDefaultReader<Uint8Array>; cancelled: boolean; reason?: unknown };
+
+async function* base64Chunks(file: AiAttachment, encoder: TextEncoder, upload: UploadState) {
   const reader = (await file.open()).getReader();
+  upload.reader = reader;
   let remainder = Buffer.alloc(0);
   let size = 0;
   try {
+    if (upload.cancelled) {
+      await reader.cancel(upload.reason);
+      return;
+    }
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -95,6 +102,7 @@ async function* base64Chunks(file: AiAttachment, encoder: TextEncoder) {
     if (size !== file.size) throw new Error("AI attachment ended before its recorded size");
     if (remainder.length) yield encoder.encode(remainder.toString("base64"));
   } finally {
+    if (upload.reader === reader) upload.reader = undefined;
     await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
@@ -120,11 +128,12 @@ function azureRequestBody(deployment: string, input: AiGradeInput, signal: Abort
     return { file, prefix };
   });
   const size = attachments.reduce((total, { file, prefix }) => total + prefix.byteLength + 4 * Math.ceil(file.size / 3) + closeFile.byteLength, start.byteLength + end.byteLength);
+  const upload: UploadState = { cancelled: false };
   const chunks = (async function* () {
     yield start;
     for (const { file, prefix } of attachments) {
       yield prefix;
-      yield* base64Chunks(file, encoder);
+      yield* base64Chunks(file, encoder, upload);
       yield closeFile;
     }
     yield end;
@@ -135,7 +144,12 @@ function azureRequestBody(deployment: string, input: AiGradeInput, signal: Abort
       if (chunk.done) controller.close();
       else controller.enqueue(chunk.value);
     },
-    async cancel() { await chunks.return(undefined); },
+    async cancel(reason) {
+      upload.cancelled = true;
+      upload.reason = reason;
+      await upload.reader?.cancel(reason).catch(() => undefined);
+      await chunks.return(undefined);
+    },
   });
   if (typeof FixedLengthStream === "undefined") return body;
   const fixed = new FixedLengthStream(size);
