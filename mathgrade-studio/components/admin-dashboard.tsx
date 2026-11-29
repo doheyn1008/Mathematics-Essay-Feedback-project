@@ -332,7 +332,7 @@ function AdminPermissionForm({ customer, onSaved, onReload, onAuthError }: {
     <h2>관리자 권한 관리</h2>
     {customer.isOwner ? <p className="mg-admin-hint">소유자의 관리자 권한은 서버 설정에서 관리합니다.</p> : <>
       <label className="mg-admin-field"><span>관리자 권한</span>
-        <select value={String(isAdmin)} disabled={saving || conflict} onChange={event => setIsAdmin(event.target.value === "true")}>
+        <select value={String(isAdmin)} disabled={saving || conflict} onChange={event => { setIsAdmin(event.target.value === "true"); setError(""); }}>
           <option value="false">일반 회원</option><option value="true">관리자</option>
         </select>
       </label>
@@ -348,6 +348,8 @@ function AdminPermissionForm({ customer, onSaved, onReload, onAuthError }: {
 }
 
 function CustomerDetail({ id, onBack, onAuthError }: { id: string; onBack(): void; onAuthError(error: AdminApiError): void }) {
+  const reloadGeneration = useRef(0);
+  const generation = reloadGeneration.current;
   const [refresh, setRefresh] = useState(0);
   const [roleReset, setRoleReset] = useState(0);
   const [permissionReset, setPermissionReset] = useState(0);
@@ -356,6 +358,7 @@ function CustomerDetail({ id, onBack, onAuthError }: { id: string; onBack(): voi
   const customer = (saved ?? query.data)?.customer;
 
   function reload() {
+    reloadGeneration.current += 1;
     setSaved(null);
     setRefresh((value) => value + 1);
   }
@@ -378,8 +381,8 @@ function CustomerDetail({ id, onBack, onAuthError }: { id: string; onBack(): voi
               <div><dt>전화번호 인증</dt><dd>{customer.phoneVerified ? "인증 완료" : "미인증"}</dd></div>
               <div><dt>이용권</dt><dd><EntitlementDescription entitlement={customer.entitlement} /></dd></div>
             </dl>
-            <RoleForm key={`role:${customer.id}:${refresh}:${roleReset}`} customer={customer} onSaved={data => { setSaved(data); setRoleReset(value => value + 1); }} onReload={reload} onAuthError={onAuthError} />
-            <AdminPermissionForm key={`admin:${customer.id}:${refresh}:${permissionReset}`} customer={customer} onSaved={data => { setSaved(data); setPermissionReset(value => value + 1); }} onReload={reload} onAuthError={onAuthError} />
+            <RoleForm key={`role:${customer.id}:${refresh}:${roleReset}`} customer={customer} onSaved={data => { if (generation !== reloadGeneration.current) return; setSaved(data); setRoleReset(value => value + 1); }} onReload={reload} onAuthError={onAuthError} />
+            <AdminPermissionForm key={`admin:${customer.id}:${refresh}:${permissionReset}`} customer={customer} onSaved={data => { if (generation !== reloadGeneration.current) return; setSaved(data); setPermissionReset(value => value + 1); }} onReload={reload} onAuthError={onAuthError} />
           </>
         ) : <QueryState loading={query.loading} error={query.error} onRetry={reload} />}
       </section>

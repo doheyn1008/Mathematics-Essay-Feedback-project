@@ -159,6 +159,21 @@ test('configured policy awards exactly once under concurrent publication retries
   assert.equal((await getProductContributions(f.db, otherTeacher)).contributions.length, 0);
 });
 
+test('premium imports retain the contributed difficulty even if the source exam changes', async t => {
+  const f = fixture(t);
+  for (const difficulty of ['advanced', undefined]) {
+    const id = `difficulty-${difficulty ?? 'unrated'}`;
+    const source = f.exam(id, teacher, [`%PDF-${id}`], { difficulty });
+    const { contribution } = await f.json(teacher, 'contributions', submitBody(id));
+    assert.equal(contribution.exam.difficulty, difficulty);
+    f.sqlite.prepare('UPDATE product_exams SET data=?, revision=2 WHERE id=?')
+      .run(JSON.stringify({ ...source, difficulty: 'foundation', revision: 2 }), id);
+    const { exam: imported } = await f.json(premium, `premium/${contribution.id}/import`, {});
+    assert.equal(imported.difficulty, difficulty);
+    assert.equal(imported.originContributionId, contribution.id);
+  }
+});
+
 test('point ledger failure rolls back the entire contribution', async t => {
   const f = fixture(t);
   runtime.CONTRIBUTION_POINTS = '8'; runtime.CONTRIBUTION_POLICY_VERSION = 'test-policy';
