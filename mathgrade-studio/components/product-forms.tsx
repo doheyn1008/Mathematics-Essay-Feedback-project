@@ -3,6 +3,7 @@ import { useEffect, useId, useState, type FormEvent } from "react";
 import { ArrowDown, ArrowUp, FileText, Image as ImageIcon, Plus, Trash2, UploadCloud } from "lucide-react";
 import { examDifficultyGuidance, examDifficultyLevels, type ExamDifficulty } from "@/lib/exam-difficulty";
 import type { Contribution, Exam, ExamFileRole, ExamItem, ProductState, ReleaseMode } from "@/lib/product-types";
+import { aiAttachmentBytes, aiAttachmentHelp } from "@/lib/ai-attachment-limits";
 
 export type DraftFile = { key: string; file: File; role: ExamFileRole; preview: string; itemId: string };
 export type ProductAction = (path: string, payload?: unknown) => Promise<Record<string, any>>;
@@ -105,6 +106,8 @@ export function SubmissionForm({ data, classId, action, onDone, selectedExam, tr
   const [problemText, setProblemText] = useState("");
   const [answerText, setAnswerText] = useState("");
   const [question, setQuestion] = useState(""); const [files, setFiles] = useState<DraftFile[]>([]);
+  const examFiles = (personal ? selectedExam?.files : assignment?.exam.files) ?? [];
+  const knownAiBytes = examFiles.reduce((total, file) => total + file.size, 0) + files.reduce((total, entry) => total + entry.file.size, 0);
   const [error, setError] = useState(""); const [busy, setBusy] = useState(false); const [requestId] = useState(() => crypto.randomUUID());
   async function submit(e: FormEvent) { e.preventDefault(); setError(""); setBusy(true); try {
     if (!answerText.trim() && !files.some(f => f.role === "answer" || f.role === "mixed")) throw new Error("답안 텍스트를 입력하거나 사진·PDF를 첨부하세요.");
@@ -126,6 +129,8 @@ export function SubmissionForm({ data, classId, action, onDone, selectedExam, tr
     {personal && !selectedExam && <label>문제 텍스트<textarea value={problemText} rows={4} maxLength={20000} onChange={e => setProblemText(e.target.value)} /></label>}
     <label>답안 텍스트<textarea value={answerText} rows={5} maxLength={20000} onChange={e => setAnswerText(e.target.value)} /></label>
     <FilePicker files={files} onChange={setFiles} roles={personal && !selectedExam ? ["answer", "problem", "mixed"] : ["answer", "mixed"]} items={assignment?.exam.items ?? selectedExam?.items ?? []} />
+    <p className="p-help">{aiAttachmentHelp}</p>
+    {knownAiBytes > aiAttachmentBytes && <p className="p-note p-warning" role="status">현재 첨부 용량이 AI 첨삭 한도를 초과했습니다. AI 첨삭을 요청하려면 파일 용량을 줄여 주세요.</p>}
     <label>궁금한 점 / 집중해서 봐줬으면 하는 점 <span className="p-optional">선택</span><textarea value={question} rows={3} maxLength={10000} onChange={e => setQuestion(e.target.value)} placeholder="예: 2번에서 구간을 나눈 이유가 적절한지 봐주세요." /></label>
     <p className="p-help">{teacher ? "대상 학생의 기록으로 저장되며 실제 제출자는 선생님으로 남습니다." : personal ? "문제·풀이·질문을 같은 시험 기록으로 비공개 저장합니다." : "로그인 계정으로 자동 연결됩니다. 별도 학생 코드나 결제는 필요하지 않습니다."}</p>
     {!data.capabilities.aiConfigured && <p className="p-note p-warning">현재 AI 첨삭을 요청할 수 없습니다. 제출 자료는 저장됩니다.</p>}

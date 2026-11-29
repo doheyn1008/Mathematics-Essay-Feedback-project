@@ -13,7 +13,7 @@ const usageSchema = z.object({
   input_tokens_details: z.object({ cached_tokens: tokens }).nullish(),
 }).refine(usage => (usage.input_tokens_details?.cached_tokens ?? 0) <= usage.input_tokens);
 export type AiUsage = z.infer<typeof usageSchema>;
-export type AiAttachment = { type: string; base64: string; description: string };
+export type AiAttachment = { type: string; size: number; description: string; open(): Promise<ReadableStream<Uint8Array>> };
 export type AiGradeInput = { text: string; attachments: AiAttachment[] };
 type Rates = { input: number; cached: number; output: number };
 
@@ -76,20 +76,80 @@ function retryAfterSeconds(headers: Headers): number | undefined {
   return Number.isFinite(seconds) ? Math.max(1, Math.min(86400, Math.ceil(seconds))) : undefined;
 }
 
+async function* base64Chunks(file: AiAttachment, encoder: TextEncoder) {
+  const reader = (await file.open()).getReader();
+  let remainder = Buffer.alloc(0);
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > file.size) throw new Error("AI attachment exceeded its recorded size");
+      const chunk = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+      const bytes = remainder.length ? Buffer.concat([remainder, chunk]) : chunk;
+      const complete = bytes.length - bytes.length % 3;
+      remainder = Buffer.from(bytes.subarray(complete));
+      if (complete) yield encoder.encode(bytes.toString("base64", 0, complete));
+    }
+    if (size !== file.size) throw new Error("AI attachment ended before its recorded size");
+    if (remainder.length) yield encoder.encode(remainder.toString("base64"));
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
+function azureRequestBody(deployment: string, input: AiGradeInput, signal: AbortSignal): string | ReadableStream<Uint8Array> {
+  const options = { model: deployment, store: false, max_output_tokens: maxOutputTokens, reasoning: { effort: "low" },
+    instructions, text: { format: { type: "json_schema", name: "math_essay_grade", strict: true, schema: resultSchema } } };
+  const text = { type: "input_text", text: input.text };
+  if (!input.attachments.length) return JSON.stringify({ ...options, input: [{ role: "user", content: [text] }] });
+
+  // R2 files are streamed into their JSON strings so the Worker never holds a whole encoded request in memory.
+  const encoder = new TextEncoder();
+  const start = encoder.encode(`${JSON.stringify(options).slice(0, -1)},"input":[{"role":"user","content":[${JSON.stringify(text)}`);
+  const end = encoder.encode("]}]}");
+  const closeFile = encoder.encode('"}');
+  const attachments = input.attachments.map((file, index) => {
+    const description = JSON.stringify({ type: "input_text", text: file.description });
+    const pdf = file.type === "application/pdf";
+    const part = pdf ? { type: "input_file", filename: `document-${index + 1}.pdf` } : { type: "input_image", detail: "high" };
+    const field = pdf ? "file_data" : "image_url";
+    const prefix = encoder.encode(`,${description},${JSON.stringify(part).slice(0, -1)},"${field}":"data:${file.type};base64,`);
+    return { file, prefix };
+  });
+  const size = attachments.reduce((total, { file, prefix }) => total + prefix.byteLength + 4 * Math.ceil(file.size / 3) + closeFile.byteLength, start.byteLength + end.byteLength);
+  const chunks = (async function* () {
+    yield start;
+    for (const { file, prefix } of attachments) {
+      yield prefix;
+      yield* base64Chunks(file, encoder);
+      yield closeFile;
+    }
+    yield end;
+  })();
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const chunk = await chunks.next();
+      if (chunk.done) controller.close();
+      else controller.enqueue(chunk.value);
+    },
+    async cancel() { await chunks.return(undefined); },
+  });
+  if (typeof FixedLengthStream === "undefined") return body;
+  const fixed = new FixedLengthStream(size);
+  void body.pipeTo(fixed.writable, { signal }).catch(() => undefined);
+  return fixed.readable;
+}
+
 async function azureGrade(endpoint: URL, key: string, deployment: string, input: AiGradeInput, fetcher: typeof fetch, deadline: number) {
   const signal = AbortSignal.timeout(deadline);
   let body: unknown;
   try {
-    const content = [{ type: "input_text", text: input.text }, ...input.attachments.flatMap(attachment => [
-      { type: "input_text", text: attachment.description },
-      attachment.type === "application/pdf"
-        ? { type: "input_file", filename: "document.pdf", file_data: `data:application/pdf;base64,${attachment.base64}` }
-        : { type: "input_image", detail: "high", image_url: `data:${attachment.type};base64,${attachment.base64}` },
-    ])];
     const response = await fetcher(endpoint, {
       method: "POST", headers: { "api-key": key, "content-type": "application/json" }, signal, redirect: "error",
-      body: JSON.stringify({ model: deployment, store: false, max_output_tokens: maxOutputTokens, reasoning: { effort: "low" },
-        instructions, input: [{ role: "user", content }], text: { format: { type: "json_schema", name: "math_essay_grade", strict: true, schema: resultSchema } } }),
+      body: azureRequestBody(deployment, input, signal),
     });
     if (response.status === 429) throw new AiProviderError(429, "AI 요청이 일시적으로 많습니다. 잠시 뒤 다시 시도하세요.", "AI_RATE_LIMITED", null, true, retryAfterSeconds(response.headers));
     if (!response.ok) throw new AiProviderError(502, "AI 채점 서비스가 요청을 처리하지 못했습니다.", "AI_PROVIDER_FAILURE");
