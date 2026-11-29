@@ -207,10 +207,11 @@ export class ProductDemo {
       const retainedIds=body.retainedFileIds;if(!Array.isArray(retainedIds)||new Set(retainedIds).size!==retainedIds.length||retainedIds.some(id=>!submission.files.some(f=>f.id===id)))fail("기존 자료를 확인하세요.");
       const files=await uploaded();checkRevision(base,submission.revision);matchItems(files,submission.exam.items);
       if(files.some(f=>f.role!=="answer"&&f.role!=="mixed"))fail("답안 또는 혼합 파일만 추가하세요.");
-      const next=[...submission.files.filter(f=>retainedIds.includes(f.id)),...files];if(!next.some(f=>f.role==="answer"||f.role==="mixed"))fail("답안을 한 개 이상 남기세요.");if(next.length>12||next.reduce((sum,f)=>sum+f.size,0)>60*1024*1024)fail("제출 용량을 확인하세요.");
-      const snapshot=()=>({id:id(),submissionId:submission.id,version:submission.materialVersion??1,files:structuredClone(submission.files),question:submission.question,authorId:person.id,createdAt:now()});
+      const answerText = body.answerText === undefined ? submission.answerText : text(body.answerText, "답안 텍스트", 20000);
+      const next=[...submission.files.filter(f=>retainedIds.includes(f.id)),...files];if(!answerText && !next.some(f=>f.role==="answer"||f.role==="mixed"))fail("답안을 한 개 이상 남기세요.");if(next.length>12||next.reduce((sum,f)=>sum+f.size,0)>60*1024*1024)fail("제출 용량을 확인하세요.");
+      const snapshot=()=>({id:id(),submissionId:submission.id,version:submission.materialVersion??1,files:structuredClone(submission.files),answerText:submission.answerText,question:submission.question,authorId:person.id,createdAt:now()});
       if(!detail.materials?.length)detail.materials=[snapshot()];
-      Object.assign(submission,{files:next.map((f,order)=>({...f,order})),question:text(body.question,"질문",10000),materialVersion:(submission.materialVersion??1)+1,revision:submission.revision+1,processing:"not_configured",reviewStatus:"unreviewed",updatedAt:now()});
+      Object.assign(submission,{files:next.map((f,order)=>({...f,order})),answerText:answerText || undefined,question:text(body.question,"질문",10000),materialVersion:(submission.materialVersion??1)+1,revision:submission.revision+1,processing:"not_configured",reviewStatus:"unreviewed",updatedAt:now()});
       detail.materials.unshift(snapshot());this.materialRequests.set(key,submission.id);return {submission:this.detail(submission.id).submission};
     }
     if (path === "exams") {
@@ -226,9 +227,10 @@ export class ProductDemo {
       const retainedIds = body.retainedFileIds ?? previous?.files.map(file => file.id) ?? [];
       if (!Array.isArray(retainedIds) || retainedIds.some(value => typeof value !== "string" || !previous?.files.some(file => file.id === value))) fail("기존 파일 목록을 확인하세요.");
       const retained = (previous?.files.filter(file => retainedIds.includes(file.id)) ?? []).map(file=>file.itemId&&!items.some(item=>item.id===file.itemId)?{...file,itemId:undefined}:file);
-      if (![...retained, ...files].some(file => file.role === "problem" || file.role === "mixed")) fail("문제지 파일을 한 개 이상 등록하세요.");
+      const problemText = body.problemText === undefined ? previous?.problemText : text(body.problemText, "문제 텍스트", 20000);
+      if (!problemText && ![...retained, ...files].some(file => file.role === "problem" || file.role === "mixed")) fail("문제 텍스트를 입력하거나 문제지를 첨부하세요.");
       if (retained.length + files.length > 12) fail("시험 자료는 12개까지 등록할 수 있습니다.");
-      const exam: Exam = { id: examId, ownerId: person.id, classId, title: text(body.title, "시험 이름", 200, true), sourceLabel: body.sourceLabel === undefined ? previous?.sourceLabel ?? "" : text(body.sourceLabel, "문제 출처", 500), sourceUrl: body.sourceUrl === undefined ? previous?.sourceUrl ?? "" : sourceUrl(body.sourceUrl), items, files: [...retained, ...files].map((file, order) => ({ ...file, order })), releaseMode: release(body.releaseMode, classId ? this.classroom(classId).releaseMode : person.role === "personal" ? "ai_immediate" : "teacher_review"), revision: (previous?.revision ?? 0) + 1, createdAt: previous?.createdAt ?? now(), ...(previous?.originContributionId ? { originContributionId: previous.originContributionId } : {}) };
+      const exam: Exam = { ...(problemText ? { problemText } : {}), id: examId, ownerId: person.id, classId, title: text(body.title, "시험 이름", 200, true), sourceLabel: body.sourceLabel === undefined ? previous?.sourceLabel ?? "" : text(body.sourceLabel, "문제 출처", 500), sourceUrl: body.sourceUrl === undefined ? previous?.sourceUrl ?? "" : sourceUrl(body.sourceUrl), items, files: [...retained, ...files].map((file, order) => ({ ...file, order })), releaseMode: release(body.releaseMode, classId ? this.classroom(classId).releaseMode : person.role === "personal" ? "ai_immediate" : "teacher_review"), revision: (previous?.revision ?? 0) + 1, createdAt: previous?.createdAt ?? now(), ...(previous?.originContributionId ? { originContributionId: previous.originContributionId } : {}) };
       this.state.exams = [exam, ...this.state.exams.filter(entry => entry.id !== exam.id)]; return { exam: structuredClone(exam) };
     }
     if (path === "assignments") {
@@ -236,7 +238,7 @@ export class ProductDemo {
       const exam = this.state.exams.find(entry => entry.id === body.examId); if (!exam) fail("시험을 선택하세요.", 404);
       if(exam.archivedAt||exam.deletedAt||this.classroom(classId).archivedAt)fail("보관한 시험·반에는 배정할 수 없습니다.",409);
       if ((exam.ownerId !== person.id && exam.classId !== classId) || (exam.classId && exam.classId !== classId)) fail("담당 반의 시험만 배정할 수 있습니다.", 403);
-      if (!exam.files.some(file => file.role === "problem" || file.role === "mixed")) fail("문제 자료를 등록한 후 배정하세요.");
+      if (!exam.problemText && !exam.files.some(file => file.role === "problem" || file.role === "mixed")) fail("문제 자료를 등록한 후 배정하세요.");
       const due = text(body.dueAt, "마감일", 100); if (due && !Number.isFinite(Date.parse(due))) fail("마감일을 확인하세요.");
       const assignment = { id: id(), classId, exam: structuredClone(exam), title: text(body.title, "과제 이름", 200, true), dueAt: due ? new Date(due).toISOString() : null, createdAt: now() };
       this.state.assignments.unshift(assignment); return { assignment: structuredClone(assignment) };
@@ -244,7 +246,8 @@ export class ProductDemo {
     if (path === "submissions") {
       const requestKey = `${person.id}:${text(body.clientRequestId, "제출 요청 ID", 100, true)}`; const duplicate = this.requests.get(requestKey); if (duplicate) return { submission: this.detail(duplicate).submission };
       if (body.assignmentId && body.examId) fail("과제와 개인 시험 중 하나를 선택하세요.");
-      const files = await uploaded(); if (!files.some(file => file.role === "answer" || file.role === "mixed")) fail("손글씨 답안 파일을 첨부하세요.");
+      const answerText = text(body.answerText, "답안 텍스트", 20000);
+      const files = await uploaded(); if (!answerText && !files.some(file => file.role === "answer" || file.role === "mixed")) fail("답안 텍스트를 입력하거나 사진·PDF를 첨부하세요.");
       if (files.some(file => file.role === "solution" || file.role === "rubric")) fail("답지와 채점기준은 시험 자료 등록에서 추가하세요.");
       const assignment = body.assignmentId ? this.state.assignments.find(entry => entry.id === body.assignmentId) : undefined;
       let exam: Exam; let studentId = person.id; let studentName = person.name; let classId: string | null = null; let billingUserId = person.id; let direct = false;
@@ -264,10 +267,10 @@ export class ProductDemo {
         if (person.role !== "personal") fail("학원 제출은 배정된 과제를 선택하세요.", 403);
         if (body.classId || (body.studentId && body.studentId !== person.id)) fail("본인 개인 시험만 제출할 수 있습니다.", 403);
         if (body.examId) { const existing = this.state.exams.find(entry => entry.id === body.examId); if (!existing || existing.ownerId !== person.id || existing.classId) fail("본인 개인 학습공간의 시험만 선택하세요.", 403); if (existing.originContributionId) this.requirePremium(); exam = structuredClone(existing); }
-        else { if (!files.some(file => file.role === "problem" || file.role === "mixed")) fail("문제와 답안 파일을 함께 첨부하세요."); exam = { id: id(), ownerId: person.id, classId: null, title: text(body.title, "시험 이름", 200, true), sourceLabel: text(body.sourceLabel, "문제 출처", 500), sourceUrl: sourceUrl(body.sourceUrl), items: [], files: files.filter(file => file.role === "problem" || file.role === "mixed"), releaseMode: "ai_immediate", revision: 1, createdAt: now() }; direct = true; }
+        else { const problemText = text(body.problemText, "문제 텍스트", 20000); if (!problemText && !files.some(file => file.role === "problem" || file.role === "mixed")) fail("문제 텍스트를 입력하거나 문제지를 첨부하세요."); exam = { ...(problemText ? { problemText } : {}), id: id(), ownerId: person.id, classId: null, title: text(body.title, "시험 이름", 200, true), sourceLabel: text(body.sourceLabel, "문제 출처", 500), sourceUrl: sourceUrl(body.sourceUrl), items: [], files: files.filter(file => file.role === "problem" || file.role === "mixed"), releaseMode: "ai_immediate", revision: 1, createdAt: now() }; direct = true; }
       }
       matchItems(files, exam.items);
-      const submission: ExamSubmission = { materialVersion:1, id: id(), studentId, studentName, submittedBy: person.id, classId, assignmentId: assignment?.id ?? null, billingUserId, exam: structuredClone(exam), files, question: text(body.question, "궁금한 점", 10000), processing: "not_configured", visibility: "private", reviewStatus: "unreviewed", releaseMode: exam.releaseMode, latestVersion: null, revision: 1, createdAt: now(), updatedAt: now() };
+      const submission: ExamSubmission = { ...(answerText ? { answerText } : {}), materialVersion:1, id: id(), studentId, studentName, submittedBy: person.id, classId, assignmentId: assignment?.id ?? null, billingUserId, exam: structuredClone(exam), files, question: text(body.question, "궁금한 점", 10000), processing: "not_configured", visibility: "private", reviewStatus: "unreviewed", releaseMode: exam.releaseMode, latestVersion: null, revision: 1, createdAt: now(), updatedAt: now() };
       if (direct) this.state.exams.unshift(structuredClone(exam));
       this.state.submissions.unshift(submission); this.details[submission.id] = { submission, versions: [], messages: [] }; this.requests.set(requestKey, submission.id); return { submission: this.detail(submission.id).submission };
     }

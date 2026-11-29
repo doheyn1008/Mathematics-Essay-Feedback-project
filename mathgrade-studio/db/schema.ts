@@ -235,3 +235,48 @@ export const productOwnerModes = sqliteTable("product_owner_modes", {
   userId: text("user_id").primaryKey().references(() => productProfiles.userId),
   mode: text("mode").notNull(), updatedAt: text("updated_at").notNull(),
 });
+
+export const productAiPolicy = sqliteTable("product_ai_policy", {
+  id: integer("id").primaryKey(),
+  paused: integer("paused").notNull(),
+  userDailyLimit: integer("user_daily_limit").notNull(),
+  globalDailyLimit: integer("global_daily_limit").notNull(),
+  dailyBudget: integer("daily_budget_microusd").notNull(),
+  totalBudget: integer("total_budget_microusd").notNull(),
+  revision: integer("revision").notNull().default(1),
+  updatedBy: text("updated_by"),
+  updatedAt: text("updated_at"),
+}, table => [
+  check("product_ai_policy_singleton", sql`${table.id} = 1`),
+  check("product_ai_policy_paused", sql`${table.paused} IN (0, 1)`),
+  check("product_ai_policy_user_limit", sql`${table.userDailyLimit} BETWEEN 1 AND 100`),
+  check("product_ai_policy_global_limit", sql`${table.globalDailyLimit} BETWEEN 1 AND 10000`),
+  check("product_ai_policy_daily_budget", sql`${table.dailyBudget} BETWEEN 1 AND 100000000`),
+  check("product_ai_policy_total_budget", sql`${table.totalBudget} BETWEEN 1 AND 100000000`),
+]);
+
+export const productAiAttempts = sqliteTable("product_ai_attempts", {
+  id: text("id").primaryKey(),
+  submissionId: text("submission_id").notNull(),
+  studentId: text("student_id").notNull(),
+  actorId: text("actor_id").notNull(),
+  payerId: text("payer_id").notNull(),
+  funding: text("funding").notNull(),
+  day: text("day").notNull(),
+  startedAt: text("started_at").notNull(),
+  leaseUntil: text("lease_until").notNull(),
+  finishedAt: text("finished_at"),
+  outcome: text("outcome"),
+  provider: text("provider").notNull(),
+  deployment: text("deployment").notNull(),
+  reservedCost: integer("reserved_cost_microusd").notNull(),
+  estimatedCost: integer("estimated_cost_microusd"),
+  inputTokens: integer("input_tokens"),
+  cachedInputTokens: integer("cached_input_tokens"),
+  outputTokens: integer("output_tokens"),
+}, table => [
+  check("product_ai_attempt_funding", sql`${table.funding} IN ('trial', 'owner', 'entitlement')`),
+  index("product_ai_attempt_day").on(table.day),
+  index("product_ai_attempt_pending_submission").on(table.submissionId, table.leaseUntil).where(sql`${table.outcome} IS NULL`),
+  index("product_ai_attempt_pending_payer").on(table.payerId, table.leaseUntil).where(sql`${table.outcome} IS NULL`),
+]);

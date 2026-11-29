@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowLeft, ArrowUpRight, ChevronLeft, ChevronRight, LockKeyhole, RefreshCw, Search, Users } from "lucide-react";
-import type { AdminCustomerCounts, AdminCustomerDetail, AdminCustomerList, CustomerRole } from "@/lib/admin-types";
+import type { AdminCustomerCounts, AdminCustomerDetail, AdminCustomerList, AiAdminState, CustomerRole } from "@/lib/admin-types";
 
 const roleLabels: Record<CustomerRole, string> = {
   teacher: "선생님",
@@ -336,8 +336,81 @@ function CustomerDetail({ id, onBack, onAuthError }: { id: string; onBack(): voi
   );
 }
 
+const usd = new Intl.NumberFormat("ko-KR", { style: "currency", currency: "USD", maximumFractionDigits: 6 });
+
+function AiPolicyForm({ initial, refresh, onAuthError }: { initial: AiAdminState; refresh: () => void; onAuthError: (error: AdminApiError) => void }) {
+  const [state, setState] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+
+  async function save(stop: boolean, values?: FormData) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const next = await adminRequest<AiAdminState>(stop ? "/api/admin/ai/stop" : "/api/admin/ai", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: stop ? undefined : JSON.stringify({ revision: state.revision, paused: values?.get("paused") === "on",
+          userDailyLimit: Number(values?.get("userDailyLimit")), globalDailyLimit: Number(values?.get("globalDailyLimit")),
+          dailyBudgetUsd: Number(values?.get("dailyBudgetUsd")), totalBudgetUsd: Number(values?.get("totalBudgetUsd")) }),
+      });
+      setState(next);
+      setNotice(stop ? "새 AI 첨삭 요청을 중지했습니다." : "AI 사용 설정을 저장했습니다.");
+    } catch (cause) {
+      if (cause instanceof AdminApiError && isAccessError(cause)) onAuthError(cause);
+      else setError(cause instanceof Error ? cause.message : "AI 설정을 저장하지 못했습니다.");
+    } finally { setBusy(false); }
+  }
+
+  return <>
+    <section className="mg-admin-card mg-admin-detail" aria-label="AI 채점 설정">
+      <div className="mg-admin-detail-head">
+        <div><h2>AI 채점 설정</h2><p>{state.configured ? state.paused ? "관리자 중지 중" : "요청 허용 중" : "공급자 환경변수 설정 필요"}</p></div>
+        <button type="button" className="mg-admin-button" onClick={() => void save(true)} disabled={busy || state.paused}>AI 긴급 중지</button>
+      </div>
+      <p className="mg-admin-hint">긴급 중지는 새 호출에 적용됩니다. 이미 Azure로 보낸 요청은 완료될 수 있습니다.</p>
+      <form key={state.revision} className="mg-admin-role-form" onSubmit={event => { event.preventDefault(); void save(false, new FormData(event.currentTarget)); }}>
+        <label><input type="checkbox" name="paused" defaultChecked={state.paused} disabled={busy} /> AI 첨삭 중지</label>
+        <label className="mg-admin-field">사용자별 일일 횟수<input name="userDailyLimit" type="number" min={1} max={100} required defaultValue={state.userDailyLimit} disabled={busy} /></label>
+        <label className="mg-admin-field">사이트 전체 일일 횟수<input name="globalDailyLimit" type="number" min={1} max={10000} required defaultValue={state.globalDailyLimit} disabled={busy} /></label>
+        <label className="mg-admin-field">일일 예산 (USD)<input name="dailyBudgetUsd" type="number" min="0.01" max={100} step="0.01" required defaultValue={state.dailyBudgetUsd} disabled={busy} /></label>
+        <label className="mg-admin-field">누적 예산 (USD)<input name="totalBudgetUsd" type="number" min="0.01" max={100} step="0.01" required defaultValue={state.totalBudgetUsd} disabled={busy} /></label>
+        <div className="mg-admin-actions">
+          <button type="submit" className="mg-admin-button primary" disabled={busy}>설정 저장</button>
+          <button type="button" className="mg-admin-button" disabled={busy} onClick={refresh}>새로고침</button>
+        </div>
+      </form>
+      {notice && <p className="mg-admin-notice success" role="status">{notice}</p>}
+      {error && <p className="mg-admin-notice error" role="alert">{error}</p>}
+    </section>
+    <section className="mg-admin-card mg-admin-detail" aria-label="AI 사용량">
+      <h2>AI 사용량</h2>
+      <p className="mg-admin-hint">일일 한도는 한국 시간 자정에 갱신됩니다. 사용량을 확인할 수 없는 호출은 예약액으로 집계합니다.</p>
+      <div className="mg-admin-table-wrap"><table className="mg-admin-table">
+        <thead><tr>{["기간", "호출 / 완료", "입력 토큰 (캐시)", "출력 토큰", "예상 비용", "예약액"].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
+        <tbody>{([[state.day, state.today], ["누적", state.total]] as const).map(([label, total]) => <tr key={label}>
+          <th scope="row">{label}</th><td>{numbers.format(total.attempts)} / {numbers.format(total.completed)}</td>
+          <td>{numbers.format(total.inputTokens)} ({numbers.format(total.cachedInputTokens)})</td><td>{numbers.format(total.outputTokens)}</td>
+          <td>{usd.format(total.estimatedUsd)}</td><td>{usd.format(total.reservedUsd)}</td>
+        </tr>)}</tbody>
+      </table></div>
+    </section>
+  </>;
+}
+
+function AiAdministration({ onAuthError }: { onAuthError: (error: AdminApiError) => void }) {
+  const [refresh, setRefresh] = useState(0);
+  const query = useAdminQuery<AiAdminState>("/api/admin/ai", refresh, onAuthError);
+  const reload = () => setRefresh(value => value + 1);
+  return <><h1 className="mg-admin-page-title">AI 사용 관리</h1>
+    {query.data ? <AiPolicyForm key={refresh} initial={query.data} refresh={reload} onAuthError={onAuthError} /> : <QueryState loading={query.loading} error={query.error} onRetry={reload} />}
+  </>;
+}
+
 export function AdminDashboard({ signInUrl }: { signInUrl: string }) {
   const [customerId, setCustomerId] = useState<string | null>(null);
+  const [showAi, setShowAi] = useState(false);
   const [filters, setFilters] = useState<Filters>(initialFilters);
   const [authError, setAuthError] = useState<AdminApiError | null>(null);
   const main = useRef<HTMLElement>(null);
@@ -362,7 +435,11 @@ export function AdminDashboard({ signInUrl }: { signInUrl: string }) {
             </div>
           </header>
           <main className="mg-admin-content" tabIndex={-1} ref={main}>
-            {customerId ? (
+            <nav aria-label="관리자 메뉴" className="mg-admin-actions">
+              <button type="button" className={`mg-admin-button${showAi ? "" : " primary"}`} aria-pressed={!showAi} onClick={() => { setShowAi(false); showCustomer(null); }}>회원 관리</button>
+              <button type="button" className={`mg-admin-button${showAi ? " primary" : ""}`} aria-pressed={showAi} onClick={() => setShowAi(true)}>AI 사용 관리</button>
+            </nav>
+            {showAi ? <AiAdministration onAuthError={setAuthError} /> : customerId ? (
               <CustomerDetail key={customerId} id={customerId} onBack={() => showCustomer(null)} onAuthError={setAuthError} />
             ) : <CustomerDirectory filters={filters} updateFilters={setFilters} onSelect={showCustomer} onAuthError={setAuthError} />}
           </main>

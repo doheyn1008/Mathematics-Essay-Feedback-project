@@ -6,7 +6,9 @@ import type { ClassRoom, Exam, ExamAssignment, ExamFile, ExamFileRole, ExamItem,
 import type { Question, Submission } from "../types";
 import { HttpError, finiteNumber, optionalText, requireText, sourceUrl } from "./validation";
 import { checkProductOrigin, classMembership, getEntitlement, getExam, getProfile, ownerAccess, productDatabase, productIdentity, productJson, readProductJson, requireClassTeacher, requireEntitlement, requireProductUser, requireProfile, type ProductUser } from "./product-auth";
-import { prepareAnalysisInput, validateExamResult } from "./product-analysis";
+import { analysisTextLimit, providerInput, validateExamResult } from "./product-analysis";
+import { AiProviderError, gradingProvider, type AiUsage, type GradingProvider } from "./ai-provider";
+import { aiPaused, aiPolicy, finishAiAttemptWrite, reserveAiAttempt } from "./ai-usage";
 import { contributionPolicy, getProductContributions } from "./product-contributions";
 import { requireBillingTeacher } from "./product-auth";
 
@@ -201,11 +203,13 @@ async function saveExam(request: Request, user: ProductUser): Promise<Response> 
   const retainedIds = body.retainedFileIds ?? previous?.files.map(file => file.id) ?? [];
   if (!Array.isArray(retainedIds) || new Set(retainedIds).size !== retainedIds.length || retainedIds.some(id => typeof id !== "string" || !previous?.files.some(file => file.id === id))) throw new HttpError(400, "기존 파일 목록과 중복 여부를 확인하세요.");
   const retained = retainedIds.map(id => { const file = previous!.files.find(file => file.id === id)!; return file.itemId && !items.some(item => item.id === file.itemId) ? {...file,itemId:undefined} : file; });
-  if (![...retained, ...files].some(file => file.role === "problem" || file.role === "mixed")) throw new HttpError(400, "문제지 파일을 한 개 이상 등록하세요.");
+  const problemText = body.problemText === undefined ? previous?.problemText : optionalText(body.problemText, "문제 텍스트", analysisTextLimit);
+  if (!problemText && ![...retained, ...files].some(file => file.role === "problem" || file.role === "mixed")) throw new HttpError(400, "문제 텍스트를 입력하거나 문제지 파일을 등록하세요.");
   if (retained.length + files.length > maximumFiles) throw new HttpError(400, "시험 자료는 최대 12개까지 등록할 수 있습니다.");
   if (retained.reduce((sum, file) => sum + file.size, 0) + files.reduce((sum, entry) => sum + entry.file.size, 0) > maximumTotal) throw new HttpError(413, "시험 자료의 전체 용량은 60MB 이하여야 합니다.");
   const classroom = classId ? await getClass(db, classId) : null;
   const exam: Exam = { id, ownerId: user.id, classId, title: requireText(body.title, "시험 이름", 200), sourceLabel: body.sourceLabel === undefined ? previous?.sourceLabel ?? "" : optionalText(body.sourceLabel, "문제 출처", 500), sourceUrl: body.sourceUrl === undefined ? previous?.sourceUrl ?? "" : sourceUrl(body.sourceUrl), items, files: [], releaseMode: releaseMode(body.releaseMode, classroom?.releaseMode ?? (profile.accountType === "personal" ? "ai_immediate" : "teacher_review")), revision: (previous?.revision ?? 0) + 1, createdAt: previous?.createdAt ?? now(), ...(previous?.originContributionId ? { originContributionId: previous.originContributionId } : {}) };
+  if (problemText) exam.problemText = problemText;
   const stored = await storeFiles(files, user.id, id, null);
   exam.files = [...retained, ...stored.files].map((file, order) => ({ ...file, order }));
   try {
@@ -235,7 +239,7 @@ async function createAssignment(body: Record<string, unknown>, user: ProductUser
   if (exam.archivedAt || exam.deletedAt) throw new HttpError(409,"보관하거나 삭제한 시험은 새로 배정할 수 없습니다.");
   if (exam.ownerId !== user.id && exam.classId !== classId) throw new HttpError(403, "본인 또는 담당 반의 시험만 배정할 수 있습니다.");
   if (exam.classId && exam.classId !== classId) throw new HttpError(403, "다른 반에 등록된 시험을 바로 배정할 수 없습니다.");
-  if (!exam.files.some(file => file.role === "problem" || file.role === "mixed")) throw new HttpError(400, "문제 자료를 등록한 후 배정하세요.");
+  if (!exam.problemText && !exam.files.some(file => file.role === "problem" || file.role === "mixed")) throw new HttpError(400, "문제 자료를 등록한 후 배정하세요.");
   const due = optionalText(body.dueAt, "마감일", 100);
   if (due && !Number.isFinite(Date.parse(due))) throw new HttpError(400, "마감일을 확인하세요.");
   const assignment: ExamAssignment = { id: makeId(), classId, exam, title: requireText(body.title, "과제 이름", 200), dueAt: due ? new Date(due).toISOString() : null, createdAt: now() };
@@ -295,7 +299,8 @@ async function createSubmission(request: Request, user: ProductUser): Promise<Re
     const access = await submissionAccess(db, prior, user.id);
     return productJson({ submission: await visibleSubmission(db, prior, access === "teacher") });
   }
-  if (!files.some(file => file.role === "answer" || file.role === "mixed")) throw new HttpError(400, "손글씨 풀이 사진 또는 답안 PDF를 첨부하세요.");
+  const answerText = optionalText(body.answerText, "답안 텍스트", analysisTextLimit);
+  if (!answerText && !files.some(file => file.role === "answer" || file.role === "mixed")) throw new HttpError(400, "답안 텍스트를 입력하거나 사진·PDF를 첨부하세요.");
   if (files.some(file => file.role === "solution" || file.role === "rubric")) throw new HttpError(400, "답지와 채점기준은 선생님의 시험 자료 등록에서 추가하세요.");
   const assignmentId = optionalText(body.assignmentId, "과제 ID", 100) || null;
   const suppliedExamId = optionalText(body.examId, "시험 ID", 100) || null;
@@ -345,13 +350,17 @@ async function createSubmission(request: Request, user: ProductUser): Promise<Re
       if (exam.ownerId !== user.id || exam.classId) throw new HttpError(403, "본인 개인 학습공간의 시험만 선택할 수 있습니다.");
       if (exam.originContributionId) await requireEntitlement(db, user.id, ["personal_premium"]);
     } else {
-      if (!files.some(file => file.role === "problem" || file.role === "mixed")) throw new HttpError(400, "문제 파일과 답안 파일을 함께 첨부하세요. 한 파일이면 문제·답안 혼합으로 선택하세요.");
+      const problemText = optionalText(body.problemText, "문제 텍스트", analysisTextLimit);
+      if (!problemText && !files.some(file => file.role === "problem" || file.role === "mixed")) throw new HttpError(400, "문제 텍스트를 입력하거나 문제 파일을 첨부하세요.");
       exam = { id: makeId(), ownerId: user.id, classId: null, title: requireText(body.title, "시험 이름", 200), sourceLabel: optionalText(body.sourceLabel, "문제 출처", 500), sourceUrl: sourceUrl(body.sourceUrl), items: [], files: [], releaseMode: "ai_immediate", revision: 1, createdAt: timestamp };
+      if (problemText) exam.problemText = problemText;
       createDirectExam = true;
     }
   }
   checkFileItems(files, exam.items);
   const item: ExamSubmission = { materialVersion:1, ...(useTrial ? {funding:"phone_trial" as const} : {}), id: makeId(), studentId, studentName, submittedBy: user.id, classId, assignmentId, billingUserId, exam, files: [], question: optionalText(body.question, "궁금한 점", 10000), processing: "not_configured", visibility: "private", reviewStatus: "unreviewed", releaseMode: exam.releaseMode, latestVersion: null, revision: 1, createdAt: timestamp, updatedAt: timestamp };
+  if (answerText) item.answerText = answerText;
+  if (gradingProvider()) item.processing = "ready";
   // Direct problems are tied to their saved exam as well as the submission, so future use retains the original.
   const stored = await storeFiles(files, user.id, createDirectExam ? exam.id : null, item.id);
   item.files = stored.files;
@@ -376,7 +385,7 @@ async function createSubmission(request: Request, user: ProductUser): Promise<Re
   return productJson({ submission: await visibleSubmission(db, item, profile.accountType === "teacher") }, 201);
 }
 function materialSnapshot(item: ExamSubmission): import("../product-types").SubmissionMaterial {
-  return {id:`${item.id}:materials:${item.materialVersion ?? 1}`,submissionId:item.id,version:item.materialVersion ?? 1,files:item.files,question:item.question,authorId:item.submittedBy,createdAt:item.updatedAt};
+  return {id:`${item.id}:materials:${item.materialVersion ?? 1}`,submissionId:item.id,version:item.materialVersion ?? 1,files:item.files,answerText:item.answerText,question:item.question,authorId:item.submittedBy,createdAt:item.updatedAt};
 }
 async function reviseMaterials(request:Request,id:string,user:ProductUser):Promise<Response> {
   noLegacy(id);
@@ -399,10 +408,11 @@ async function reviseMaterials(request:Request,id:string,user:ProductUser):Promi
   const ids=body.retainedFileIds;
   if (!Array.isArray(ids) || new Set(ids).size!==ids.length || ids.some(id=>typeof id !== "string" || !item.files.some(f=>f.id===id))) throw new HttpError(400,"유지할 제출 파일을 확인하세요.");
   const retained=ids.map(id=>item.files.find(f=>f.id===id)!);
-  if (![...retained,...files].some(f=>f.role === "answer" || f.role === "mixed")) throw new HttpError(400,"답안을 한 개 이상 남겨 주세요.");
+  const answerText = body.answerText === undefined ? item.answerText : optionalText(body.answerText, "답안 텍스트", analysisTextLimit);
+  if (!answerText && ![...retained,...files].some(f=>f.role === "answer" || f.role === "mixed")) throw new HttpError(400,"답안을 한 개 이상 남겨 주세요.");
   if (retained.length+files.length>maximumFiles || retained.reduce((sum,f)=>sum+f.size,0)+files.reduce((sum,f)=>sum+f.file.size,0)>maximumTotal) throw new HttpError(413,"제출 자료는 최대 12개, 전체 60MB까지 가능합니다.");
   const stored=await storeFiles(files,user.id,null,id),at=now();
-  const updated:ExamSubmission={...item,materialId:`${user.id}:${requestId}`,files:[...retained,...stored.files].map((f,order)=>({...f,order})),question:optionalText(body.question,"궁금한 점",10000),materialVersion:(item.materialVersion ?? 1)+1,revision:item.revision+1,processing:"not_configured",reviewStatus:"unreviewed",updatedAt:at};
+  const updated:ExamSubmission={...item,materialId:`${user.id}:${requestId}`,files:[...retained,...stored.files].map((f,order)=>({...f,order})),answerText:answerText || undefined,question:optionalText(body.question,"궁금한 점",10000),materialVersion:(item.materialVersion ?? 1)+1,revision:item.revision+1,processing:"not_configured",reviewStatus:"unreviewed",updatedAt:at};
   const old=materialSnapshot(item),material={...materialSnapshot(updated),id:`${user.id}:${requestId}`,authorId:user.id,createdAt:at};
   try {
     const guard="EXISTS (SELECT 1 FROM product_submissions WHERE id=? AND revision=? AND json_extract(data,'$.materialVersion')=? AND json_extract(data,'$.materialId')=?)";
@@ -444,12 +454,9 @@ async function saveReview(id: string, body: Record<string, unknown>, user: Produ
   if (!writes[0].meta.changes) throw new HttpError(409, "첨삭 기록이 변경되었습니다. 최신 기록을 불러와 주세요.", "REVISION_CONFLICT");
   return productJson({ submission: updated, version });
 }
-/** Internal provider completion hook. Never exposed as an HTTP endpoint or callable by a browser. */
-export async function ingestAnalysisResult(db: D1Database, id: string, expectedRevision: number, rawResult: unknown): Promise<ExamSubmission> {
-  const item = await fetchSubmission(db, id);
-  revision(expectedRevision, item.revision);
+async function analysisEligibility(db: D1Database, item: ExamSubmission) {
   if ((item.materialVersion ?? 1)>1) throw new HttpError(409,"수정 자료의 AI 재첨삭·비용 정책을 준비 중입니다. 기존 결과는 보존됩니다.","MATERIAL_REANALYSIS_POLICY_PENDING");
-  const previousUsage = await db.prepare("SELECT id FROM product_usage WHERE submission_id = ?").bind(id).first();
+  const previousUsage = await db.prepare("SELECT id FROM product_usage WHERE submission_id = ?").bind(item.id).first();
   if (previousUsage) throw new HttpError(409, "이미 완료된 AI 요청입니다.", "ANALYSIS_ALREADY_COMPLETED");
   const isTrial = item.funding === "phone_trial";
   if (isTrial && (item.classId || item.assignmentId || item.exam.originContributionId || item.submittedBy !== item.studentId)) throw new HttpError(403,"무료 체험 제출 정보를 확인하세요.");
@@ -460,7 +467,21 @@ export async function ingestAnalysisResult(db: D1Database, id: string, expectedR
   const ownerFunded = entitlement?.source === "owner";
   if (entitlement && !ownerFunded && entitlement.analysisLimit === null) throw new HttpError(503, "첨삭 제공 횟수 정책이 아직 설정되지 않았습니다.", "USAGE_POLICY_NOT_CONFIGURED");
   if (entitlement && !ownerFunded && entitlement.used >= entitlement.analysisLimit!) throw new HttpError(429, "이용권의 첨삭 횟수를 모두 사용했습니다.", "USAGE_LIMIT_REACHED");
-  const result = validateExamResult(rawResult, item, true);
+  return { isTrial, payer, entitlement, ownerFunded };
+}
+
+/** Internal provider completion hook. Never exposed as an HTTP endpoint or callable by a browser. */
+export async function ingestAnalysisResult(db: D1Database, id: string, expectedRevision: number, rawResult: unknown,
+  attempt?: { id: string; provider: GradingProvider; usage: AiUsage | null }): Promise<ExamSubmission> {
+  const item = await fetchSubmission(db, id);
+  revision(expectedRevision, item.revision);
+  const { isTrial, payer, entitlement, ownerFunded } = await analysisEligibility(db, item);
+  let result;
+  try { result = validateExamResult(rawResult, item, true); }
+  catch (error) {
+    if (!attempt || !(error instanceof HttpError)) throw error;
+    throw new AiProviderError(502, "AI 채점 결과의 문항 또는 배점을 확인할 수 없습니다.", "AI_INVALID_RESPONSE", attempt.usage);
+  }
   const timestamp = now();
   const published = item.releaseMode === "ai_immediate";
   const version: FeedbackVersion = { id: makeId(), submissionId: id, version: (item.latestVersion?.version ?? 0) + 1, authorId: "ai", authorName: "AI 첨삭", authorType: "ai", materialVersion:item.materialVersion ?? 1, createdAt: timestamp, result, teacherReviewed: false, published };
@@ -483,26 +504,52 @@ export async function ingestAnalysisResult(db: D1Database, id: string, expectedR
     db.prepare("INSERT INTO product_versions (id, submission_id, version, published, data, created_at) SELECT ?, ?, ?, ?, ?, ? FROM product_submissions WHERE id = ? AND revision = ? AND json_extract(data, '$.latestVersion.id') = ?").bind(version.id, id, version.version, published ? 1 : 0, JSON.stringify(version), timestamp, id, updated.revision, version.id),
     db.prepare("INSERT INTO product_usage (id, user_id, submission_id, created_at) SELECT ?, ?, ?, ? FROM product_versions WHERE id = ?").bind(usageId, payer, id, timestamp, version.id),
     ...(!ownerFunded ? [debit] : []),
+    ...(attempt ? [finishAiAttemptWrite(db, attempt.id, attempt.provider, "completed", attempt.usage, false, usageId)] : []),
     ...notices, ...rewardWrites,
   ]);
   if (!writes[0].meta.changes) throw new HttpError(409, "기록 또는 이용권이 변경되었습니다.", "REVISION_CONFLICT");
   return updated;
 }
+async function requireAnalysisAccess(db: D1Database, item: ExamSubmission, userId: string) {
+  const access = await submissionAccess(db, item, userId);
+  if (item.funding === "phone_trial") {
+    if (item.submittedBy !== userId) throw new HttpError(403,"본인의 무료 체험만 이용할 수 있습니다.");
+  } else if (item.classId) {
+    if (access === "student") await requireCurrentStudent(db, item.classId, userId);
+    if (item.assignmentId) {
+      const assignment = await db.prepare("SELECT data FROM product_assignments WHERE id = ?").bind(item.assignmentId).first<DataRow>();
+      if (!assignment || decode<ExamAssignment>(assignment).cancelledAt) throw new HttpError(409, "배정이 취소된 과제입니다.", "ASSIGNMENT_CANCELLED");
+    }
+  } else await requireProfile(db, userId, ["personal"]);
+  return access;
+}
+
 async function analyze(id: string, body: Record<string, unknown>, user: ProductUser): Promise<Response> {
   noLegacy(id);
   const db = productDatabase();
   const item = await fetchSubmission(db, id);
-  await submissionAccess(db, item, user.id);
+  const access = await requireAnalysisAccess(db, item, user.id);
   revision(body.revision, item.revision);
-  if (item.funding === "phone_trial") {
-    if (item.submittedBy !== user.id) throw new HttpError(403,"본인의 무료 체험만 이용할 수 있습니다.");
-    await requirePhoneTrial(db,user.id);
-  } else if (item.classId) await classPayer(db, item.classId);
-  else { await requireProfile(db, user.id, ["personal"]); await requireEntitlement(db, user.id, ["personal_basic", "personal_premium"]); }
-  if ((item.materialVersion ?? 1)>1) throw new HttpError(409,"수정 자료의 AI 재첨삭·비용 정책을 준비 중입니다.","MATERIAL_REANALYSIS_POLICY_PENDING");
-  // All originals and the optional question are ready in one bundle. No fabricated provider success.
-  prepareAnalysisInput(item);
-  throw new HttpError(503, "AI 연결을 준비 중입니다. 문제·답안·질문은 함께 저장되었고 첨삭 횟수는 차감되지 않았습니다.", "AI_NOT_CONFIGURED");
+  const funding = await analysisEligibility(db, item);
+  if (item.latestVersion?.authorType === "teacher") throw new HttpError(409, "선생님의 첨삭이 이미 등록된 답안입니다.", "TEACHER_FEEDBACK_EXISTS");
+  const provider = gradingProvider();
+  if (!provider) throw new HttpError(503, "AI 연결을 준비 중입니다. 제출은 저장되었고 첨삭 횟수는 차감되지 않았습니다.", "AI_NOT_CONFIGURED");
+  if ((await aiPolicy(db)).paused) throw aiPaused();
+  const input = await providerInput(db, env.BUCKET, item);
+  const attempt = await reserveAiAttempt(db, item, user.id, provider, funding.isTrial ? "trial" : funding.ownerFunded ? "owner" : "entitlement");
+  let usage: AiUsage | null = null;
+  let updated: ExamSubmission;
+  try {
+    const response = await provider.grade(input);
+    usage = response.usage;
+    await requireAnalysisAccess(db, item, user.id);
+    updated = await ingestAnalysisResult(db, id, item.revision, response.result, { id: attempt, provider, usage });
+  } catch (error) {
+    const providerError = error instanceof AiProviderError ? error : null;
+    await finishAiAttemptWrite(db, attempt, provider, error instanceof HttpError ? error.code : "OPERATION_FAILED", providerError?.usage ?? usage, providerError?.rejected).run();
+    throw error;
+  }
+  return productJson({ submission: await visibleSubmission(db, updated, access === "teacher") });
 }
 async function addMessage(id: string, body: Record<string, unknown>, user: ProductUser): Promise<Response> {
   noLegacy(id);
@@ -603,6 +650,7 @@ async function workspaceState(request: Request): Promise<Response> {
   if (!user || !env.DB) return productJson(state);
   const db = productDatabase();
   [state.profile, state.entitlement] = await Promise.all([getProfile(db, user.id), getEntitlement(db, user.id)]);
+  if (gradingProvider()) state.capabilities.aiConfigured = await aiPolicy(db).then(policy => !policy.paused, () => false);
   state.ownerAccess = await ownerAccess(db,user.id);
   const values = await db.batch([
     db.prepare("SELECT c.data, m.role FROM product_classes c JOIN product_members m ON c.id = m.class_id WHERE m.user_id = ? ORDER BY c.created_at DESC").bind(user.id),
@@ -673,6 +721,11 @@ export async function handleProductApi(request: Request, path = new URL(request.
     }
     throw new HttpError(404, "요청한 기능을 찾을 수 없습니다.");
   } catch (error) {
+    if (error instanceof AiProviderError && error.retryAfter) {
+      const response = productJson({ error: error.message, code: error.code }, error.status);
+      response.headers.set("Retry-After", String(error.retryAfter));
+      return response;
+    }
     if (error instanceof HttpError) return productJson({ error: error.message, code: error.code }, error.status);
     if (error instanceof Error && error.message.includes("PRODUCT_MEMBER_ROLE_MISMATCH")) {
       return productJson({ error: "계정 유형이 변경되었습니다. 새로고침한 뒤 다시 시도해 주세요.", code: "ACCOUNT_TYPE_CHANGED" }, 409);

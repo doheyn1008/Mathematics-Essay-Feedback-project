@@ -78,6 +78,13 @@
       "when": 1794931200000,
       "tag": "0010_owner_account_modes",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1795893811147,
+      "tag": "0011_ai_grading",
+      "breakpoints": true
     }
   ]
 }

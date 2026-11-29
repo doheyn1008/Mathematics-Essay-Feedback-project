@@ -64,7 +64,7 @@ function checkedVersion(detail: SubmissionDetail) {
 export async function generateExamFeedbackPdf(detail: SubmissionDetail, options: ExamPdfOptions = {}): Promise<Uint8Array> {
   const version = checkedVersion(detail);
   const original=detail.materials?.find(m=>m.version===(version.materialVersion??1));
-  const submission=original ? {...detail.submission,files:original.files,question:original.question,materialVersion:original.version} : detail.submission;
+  const submission=original ? {...detail.submission,files:original.files,answerText:original.answerText,question:original.question,materialVersion:original.version} : detail.submission;
   const result = version.result;
   const generatedAt = options.generatedAt ?? new Date();
   if (!Number.isFinite(generatedAt.getTime())) throw new Error("출력 생성 일시를 확인하세요.");
@@ -233,6 +233,14 @@ export async function generateExamFeedbackPdf(detail: SubmissionDetail, options:
   if (submission.legacyAnswer?.trim()) {
     heading("이전 기록의 학생 풀이");
     write(submission.legacyAnswer);
+  }
+  if (submission.exam.problemText?.trim()) {
+    heading("제출 문제 텍스트");
+    write(submission.exam.problemText);
+  }
+  if (submission.answerText?.trim()) {
+    heading("학생 답안 텍스트");
+    write(submission.answerText);
   }
 
   for (const item of result.items) {
