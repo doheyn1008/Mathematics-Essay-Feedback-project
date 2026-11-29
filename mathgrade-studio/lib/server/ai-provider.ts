@@ -162,7 +162,8 @@ async function azureGrade(endpoint: URL, key: string, deployment: string, input:
   let body: unknown;
   try {
     const response = await fetcher(endpoint, {
-      method: "POST", headers: { "api-key": key, "content-type": "application/json" }, signal, redirect: "error",
+      // Workers accepts manual redirects. The non-2xx check below rejects them without forwarding the key.
+      method: "POST", headers: { "api-key": key, "content-type": "application/json" }, signal, redirect: "manual",
       body: azureRequestBody(deployment, input, signal),
     });
     if (response.status === 429) throw new AiProviderError(429, "AI 요청이 일시적으로 많습니다. 잠시 뒤 다시 시도하세요.", "AI_RATE_LIMITED", null, true, retryAfterSeconds(response.headers));
