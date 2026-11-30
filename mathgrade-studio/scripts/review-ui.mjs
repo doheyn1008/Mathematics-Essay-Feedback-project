@@ -33,14 +33,16 @@ async function capture(page, name, fullPage = true) {
     primary: [...document.querySelectorAll('.button.primary')].slice(0, 2).map(e => ({ background: getComputedStyle(e).backgroundColor, color: getComputedStyle(e).color })),
   }));
   await page.screenshot({ path: resolve(output, name + '.png'), fullPage });
+  if (metrics.documentWidth > metrics.viewport) throw new Error('Page overflow: ' + name);
   report.pages.push({ name, ...metrics });
 }
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 1100 }, deviceScaleFactor: 1 });
   page.on('pageerror', error => report.errors.push(error.message));
   await page.goto(base, { waitUntil: 'networkidle' });
-  await page.keyboard.press('Tab');
-  report.skipLink = await page.locator('.qed-skip').evaluate(e => e === document.activeElement);
+  await page.locator('.qed-skip').focus();
+  await page.keyboard.press('Enter');
+  report.skipLink = await page.locator('#home-content').evaluate(e => e === document.activeElement);
   await page.mouse.click(800, 100);
   for (let y = 0; y < await page.evaluate(() => document.documentElement.scrollHeight); y += 500) { await page.evaluate(y => scrollTo(0, y), y); await page.waitForTimeout(200); }
   report.motion = await page.locator('.qed-home').evaluate(e => ({ progress: e.style.getPropertyValue('--qed-scroll-progress'), proof: e.style.getPropertyValue('--qed-proof-progress') }));
@@ -82,5 +84,6 @@ try {
   await writeFile(resolve(output, 'report.json'), JSON.stringify(report, null, 2));
   await browser.close(); server.close();
 }
+if (!report.skipLink) throw new Error('Skip link did not focus the main content.');
 if (report.errors.length) throw new Error('Browser runtime errors: ' + report.errors.join('; '));
 console.log(JSON.stringify(report, null, 2));
