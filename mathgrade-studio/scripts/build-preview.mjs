@@ -28,7 +28,7 @@ try {
   const html = await readFile(index, "utf8");
   if (!html.includes("<!--qed-home-->")) throw new Error("Preview homepage insertion point is missing.");
   const rendered = html.replace("<!--qed-home-->", renderHome());
-  if (!rendered.includes("정답에 이르는")) throw new Error("Preview homepage was not rendered.");
+  if (!rendered.includes("수리논술 첨삭")) throw new Error("Preview homepage was not rendered.");
   const assets = [...rendered.matchAll(/(?:src|href)="(\/assets\/[^\"]+)"/g)].map(match => match[1]);
   if (!assets.some(asset => asset.endsWith(".js")) || !assets.some(asset => asset.endsWith(".css"))) throw new Error("Preview JavaScript or stylesheet is missing.");
   for (const asset of assets) await readFile(resolve(output, asset.slice(1)));

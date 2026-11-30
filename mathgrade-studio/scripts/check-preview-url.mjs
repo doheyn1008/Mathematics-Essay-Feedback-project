@@ -17,7 +17,7 @@ while (Date.now() < deadline && !verified) {
     assert.equal(root.status, 200, "Homepage must return 200");
     const html = await root.text();
     assert(html.includes("Q.E.D. · UI 미리보기"), "Expected UI preview title");
-    assert(html.includes("정답에 이르는"), "Expected the real homepage content");
+    assert(html.includes("수리논술 첨삭"), "Expected the real homepage content");
     const assets = [...html.matchAll(/(?:src|href)="(\/assets\/[^\"]+)"/g)].map(match => match[1]);
     assert(assets.some(asset => asset.endsWith(".js")) && assets.some(asset => asset.endsWith(".css")), "Expected bundled assets");
     for (const asset of new Set(assets)) {

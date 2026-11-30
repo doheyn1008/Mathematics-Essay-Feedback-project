@@ -6,7 +6,7 @@ export function SiteFooter() {
     <div className="site-footer-inner">
       <div className="site-footer-about">
         <a href="/" className="site-footer-brand">{siteInfo.name}</a>
-        <p>풀이의 끝에서, 다음 생각의 시작으로.</p>
+        <p>수리논술 첨삭 · 시험별 학습 기록</p>
         <p>개발·운영 {siteInfo.developer}</p>
       </div>
       <div className="site-footer-contact">

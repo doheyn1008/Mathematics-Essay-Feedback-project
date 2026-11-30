@@ -10,7 +10,7 @@ const plans = [
 
 export function Plans({ data, landing = false }: { data: ProductState; landing?: boolean }) {
   return <section className="p-plans qed-plans">
-    <div className="qed-plans-heading"><h2>{landing ? "각자의 방식으로, 같은 풀이의 깊이로." : "계정과 이용권 안내"}</h2><p>수업에서도, 혼자 공부할 때도 사용할 수 있어요.</p></div>
+    <div className="qed-plans-heading" data-qed-reveal={landing || undefined}><h2>{landing ? "계정별 이용 안내" : "계정과 이용권 안내"}</h2><p>선생님·학원 학생·개인 학습자의 이용 범위를 확인하세요.</p></div>
     {!landing && data.profile && <p className="p-note">내 계정: <strong>{roleNames[data.profile.accountType]}</strong> · {data.profile.accountType === "academy_student" ? "학생 별도 결제 없음" : data.entitlement?.status === "active" ? `${data.entitlement.plan === "teacher" ? "선생님" : data.entitlement.plan === "personal_premium" ? "개인용 프리미엄" : "개인용 일반"} 이용권 활성` : "활성 이용권 없음"}.{data.ownerAccess && " 관리자는 추가 결제 없이 선택한 모드의 유료 기능을 이용할 수 있습니다."}</p>}
     <div className="qed-plan-list">{plans.map(plan => <article className="qed-plan-row" key={plan.name}><div><h3>{plan.name}</h3><p>{plan.description}</p></div><p>{plan.features}</p><strong>{plan.price}</strong></article>)}</div>
     <p className="qed-plan-note">현재 결제는 연결되어 있지 않아 구매나 자동 결제가 실행되지 않습니다. 학원 학생의 AI 사용량은 반에 지정된 선생님의 이용권에 귀속하는 방향입니다.</p>
