@@ -11,20 +11,53 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 await mkdir(join(root, '.sites-runtime'), { recursive: true });
 const temp = await mkdtemp(join(root, '.sites-runtime/pdf-tests-'));
 after(() => rm(temp, { recursive: true, force: true }));
-for (const name of ['pdf-page', 'product-pdf', 'pdf']) {
+for (const name of ['pdf-page', 'product-pdf', 'pdf', 'exam-type', 'math-content', 'math-pdf-image']) {
   const source = await readFile(join(root, 'lib', `${name}.ts`), 'utf8');
-  const output = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText.replaceAll('"./pdf-page"', '"./pdf-page.mjs"');
+  const output = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText.replace(/(['"])(\.\/(?:pdf-page|exam-type|math-content|math-pdf-image))\1/g, '"$2.mjs"');
   await writeFile(join(temp, `${name}.mjs`), output);
 }
 const { generateExamFeedbackPdf } = await import(pathToFileURL(join(temp, 'product-pdf.mjs')));
 const { drawVisiblePdfPage } = await import(pathToFileURL(join(temp, 'pdf-page.mjs')));
 const { generateFeedbackPdf } = await import(pathToFileURL(join(temp, 'pdf.mjs')));
+const { splitMath, renderFormula } = await import(pathToFileURL(join(temp, 'math-content.mjs')));
 const fonts = {
   fontBytes: await readFile(join(root, 'public/fonts/MathgradeKorean-Regular.ttf')),
   mathFontBytes: await readFile(join(root, 'public/fonts/STIXGeneral.ttf')),
   generatedAt: new Date('2026-11-15T10:20:00Z'),
 };
 const png = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aCCsAAAAASUVORK5CYII=', 'base64'));
+
+test('LaTeX handles old Korean text, prices, escaped delimiters, matrices, equations and malicious commands safely', () => {
+  const price = '채점 가격 $10 또는 $20이며 기존 성적표에는 수식이 없습니다.';
+  assert.deepEqual(splitMath(price), [{ kind: 'text', text: price }]);
+  const source = String.raw`극한 \(\lim_{x\to0}\frac{\sin x}{x}\)과 \[\int_0^1 x\,dx=\frac12\] 및 $$\begin{pmatrix}1&2\\3&4\end{pmatrix}$$, $x^2$. \[\begin{cases}x+y=1\\x-y=0\end{cases}\]`;
+  const segments = splitMath(JSON.parse(JSON.stringify(source))).filter(segment => segment.kind !== 'text');
+  assert.deepEqual(segments.map(segment => segment.kind), ['inline', 'block', 'block', 'inline', 'block']);
+  assert.ok(segments.every(segment => renderFormula(segment)?.includes('<math')));
+  for (const source of [String.raw`\(\frac{1}\)`, String.raw`\(\href{javascript:alert(1)}{x}\)`, String.raw`\(\includegraphics{https://example.test/a.png}\)`, String.raw`\(\htmlClass{evil}{x}\)`]) {
+    const segment = splitMath(source)[0];
+    assert.equal(segment.source, source);
+    const rendered = renderFormula(segment);
+    assert.ok(!rendered || !/href=|src=|class="evil"/.test(rendered));
+  }
+  assert.equal(splitMath(String.raw`일반 \$와 <img onerror=alert(1)>`)[0].kind, 'text');
+  assert.deepEqual(splitMath('이때 $x$는 정수입니다.').map(part => part.kind), ['text', 'inline', 'text']);
+  assert.equal(splitMath(`$${'a'.repeat(3100)}$`)[0].kind, 'text');
+});
+
+test('PDF embeds rendered inline and block formulas while preserving invalid source text', async () => {
+  const detail = detailFixture();
+  detail.submission.latestVersion.result.summary = String.raw`합성 총평 \(\frac12\) 그리고 \[\int_0^1 x\,dx\] \(\frac{1}\)`;
+  const attempts = [];
+  const bytes = await generateExamFeedbackPdf(detail, { ...fonts, mathImage: async segment => {
+    attempts.push(segment.kind);
+    return renderFormula(segment) ? { png, width: 14, height: 20 } : null;
+  } });
+  assert.deepEqual(attempts, ['inline', 'block', 'inline']);
+  const doc = await PDFDocument.load(bytes);
+  const images = doc.context.enumerateIndirectObjects().filter(([, object]) => object instanceof PDFRawStream && object.dict.get(PDFName.of('Subtype'))?.toString() === '/Image');
+  assert.ok(images.length >= 2);
+});
 const timestamp = '2026-11-15T09:00:00Z';
 const file = (id, role, order, type = 'application/pdf') => ({ id, role, order, type, url: `/api/product/files/${id}`, name: `${id}.${type === 'application/pdf' ? 'pdf' : 'png'}`, size: 100 });
 function detailFixture() {

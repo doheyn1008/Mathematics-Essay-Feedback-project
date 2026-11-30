@@ -47,8 +47,25 @@ export function checkProductOrigin(request: Request): void {
 }
 export async function readProductJson(request: Request): Promise<Record<string, unknown>> {
   if (Number(request.headers.get("content-length")) > 250000) throw new HttpError(413, "입력 내용이 너무 큽니다.");
+  const reader = request.body?.getReader();
+  if (!reader) throw new HttpError(400, "입력 내용을 확인하세요.");
+  const parts: Uint8Array[] = [];
+  let length = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    length += value.byteLength;
+    if (length > 250000) {
+      await reader.cancel();
+      throw new HttpError(413, "입력 내용이 너무 큽니다.");
+    }
+    parts.push(value);
+  }
   try {
-    const body = await request.json();
+    const bytes = new Uint8Array(length);
+    let offset = 0;
+    for (const part of parts) { bytes.set(part, offset); offset += part.byteLength; }
+    const body: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
     if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error();
     return body as Record<string, unknown>;
   } catch { throw new HttpError(400, "입력 내용을 확인하세요."); }

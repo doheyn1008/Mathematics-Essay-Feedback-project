@@ -283,3 +283,50 @@ export const productAiAttempts = sqliteTable("product_ai_attempts", {
   index("product_ai_attempt_pending_submission").on(table.submissionId, table.leaseUntil).where(sql`${table.outcome} IS NULL`),
   index("product_ai_attempt_pending_payer").on(table.payerId, table.leaseUntil).where(sql`${table.outcome} IS NULL`),
 ]);
+export const productProblemBank = sqliteTable("product_problem_bank", {
+  id: text("id").primaryKey(), seriesId: text("series_id").notNull(), revision: integer("revision").notNull(),
+  canonicalHash: text("canonical_hash").notNull(), status: text("status").notNull(),
+  data: text("data").notNull(), createdBy: text("created_by").notNull(), createdAt: text("created_at").notNull(),
+  rightsUntil: text("rights_until"), retiredAt: text("retired_at"),
+}, table => [
+  uniqueIndex("product_problem_bank_version").on(table.seriesId, table.revision),
+  index("product_problem_bank_match").on(table.canonicalHash, table.status),
+  check("product_problem_bank_status", sql`${table.status} IN ('verified', 'retired')`),
+]);
+
+export const productLearningConsents = sqliteTable("product_learning_consents", {
+  id: text("id").primaryKey(), submissionId: text("submission_id").notNull().references(() => productSubmissions.id),
+  studentId: text("student_id").notNull(), purpose: text("purpose").notNull(), sequence: integer("sequence").notNull(),
+  allowed: integer("allowed").notNull(), policyVersion: text("policy_version").notNull(), createdAt: text("created_at").notNull(),
+}, table => [
+  uniqueIndex("product_learning_consent_sequence").on(table.submissionId, table.purpose, table.sequence),
+  check("product_learning_consent_purpose", sql`${table.purpose} IN ('training', 'evaluation')`),
+  check("product_learning_consent_allowed", sql`${table.allowed} IN (0, 1)`),
+]);
+
+export const productLearningCandidates = sqliteTable("product_learning_candidates", {
+  id: text("id").primaryKey(), submissionId: text("submission_id").notNull().references(() => productSubmissions.id),
+  aiVersionId: text("ai_version_id").notNull().references(() => productVersions.id),
+  teacherVersionId: text("teacher_version_id").notNull().references(() => productVersions.id),
+  consentId: text("consent_id").notNull().references(() => productLearningConsents.id),
+  purpose: text("purpose").notNull(), groupHash: text("group_hash").notNull(),
+  rightsEvidence: text("rights_evidence").notNull(), data: text("data").notNull(),
+  approvedBy: text("approved_by").notNull(), approvedAt: text("approved_at").notNull(),
+}, table => [
+  uniqueIndex("product_learning_candidate_version").on(table.teacherVersionId, table.purpose),
+  index("product_learning_candidate_submission").on(table.submissionId, table.purpose),
+  check("product_learning_candidate_purpose", sql`${table.purpose} IN ('training', 'evaluation')`),
+]);
+
+export const productContributionEvents = sqliteTable("product_contribution_events", {
+  id: text("id").primaryKey(), contributionId: text("contribution_id").notNull().references(() => productContributions.id),
+  actorId: text("actor_id").notNull(), action: text("action").notNull(), policyVersion: text("policy_version").notNull(),
+  createdAt: text("created_at").notNull(),
+}, table => [
+  uniqueIndex("product_contribution_consent_action").on(table.contributionId, table.action),
+  check("product_contribution_event_action", sql`${table.action} IN ('granted', 'withdrawn')`),
+]);
+export const productLearningGroups = sqliteTable("product_learning_groups", {
+  key: text("key").primaryKey(),
+  purpose: text("purpose").notNull(),
+}, table => [check("product_learning_group_purpose", sql`${table.purpose} IN ('training', 'evaluation')`)]);

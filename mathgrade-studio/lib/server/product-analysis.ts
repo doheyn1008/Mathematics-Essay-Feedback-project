@@ -1,3 +1,4 @@
+import { examTypes, isExamType } from "../exam-type";
 import { examDifficultyGuidance, isExamDifficulty } from "../exam-difficulty";
 import { aiAttachmentBytes, aiAttachmentHelp, aiAttachmentLimit } from "../ai-attachment-limits";
 import type { ExamResult, ExamSubmission, ItemFeedback } from "../product-types";
@@ -15,6 +16,7 @@ export function prepareAnalysisInput(submission: ExamSubmission) {
   const difficulty = submission.exam.difficulty;
   return {
     ...(isExamDifficulty(difficulty) ? { difficulty, difficultyGuidance: examDifficultyGuidance[difficulty].guidance } : {}),
+    ...(isExamType(submission.exam.examType) ? { examType: submission.exam.examType, examTypeGuidance: examTypes[submission.exam.examType].guidance } : {}),
     submissionId: submission.id, examId: submission.exam.id, examRevision: submission.exam.revision,
     problemText: submission.exam.problemText ?? "", answerText: submission.answerText ?? "",
     studentQuestion: submission.question, stages: analysisStages,
@@ -31,7 +33,7 @@ export const analysisTextLimit = 20_000;
 const supportedTypes = new Set(["image/jpeg", "image/png", "image/webp", "application/pdf"]);
 
 export async function providerInput(db: D1Database, bucket: R2Bucket | undefined, item: ExamSubmission): Promise<AiGradeInput> {
-  const { problemText, answerText, studentQuestion, problemFiles, answerFiles, referenceFiles, items, generalCriteria, difficulty, difficultyGuidance, instructions } = prepareAnalysisInput(item);
+  const { problemText, answerText, studentQuestion, problemFiles, answerFiles, referenceFiles, items, generalCriteria, difficulty, difficultyGuidance, examType, examTypeGuidance, instructions } = prepareAnalysisInput(item);
   if ((!problemText && !problemFiles.length) || (!answerText && !answerFiles.length)) {
     throw new HttpError(422, "AI 첨삭에 사용할 문제와 답안을 확인하세요.", "AI_MATERIAL_REQUIRED");
   }
@@ -41,7 +43,7 @@ export async function providerInput(db: D1Database, bucket: R2Bucket | undefined
     const current = (totalBytes / 1_000_000).toFixed(2);
     throw new HttpError(413, `${aiAttachmentHelp} 이 기록의 자료는 ${files.length}개, ${current}MB입니다.`, "AI_MATERIAL_TOO_LARGE");
   }
-  const text = JSON.stringify({ problemText, answerText, studentQuestion, items, generalCriteria, difficulty, difficultyGuidance, instructions });
+  const text = JSON.stringify({ problemText, answerText, studentQuestion, items, generalCriteria, difficulty, difficultyGuidance, examType, examTypeGuidance, instructions });
   if (new TextEncoder().encode(text).byteLength > 200_000) throw new HttpError(413, "AI 첨삭에 사용할 평가 기준과 텍스트 분량을 줄여 주세요.", "AI_MATERIAL_TOO_LARGE");
   const attachments: AiGradeInput["attachments"] = [];
   for (const file of files) {
@@ -51,7 +53,7 @@ export async function providerInput(db: D1Database, bucket: R2Bucket | undefined
     if (!row || !bucket || !metadata) throw new HttpError(422, "AI 첨삭에 사용할 원본 파일을 찾을 수 없습니다.", "AI_INVALID_MATERIAL");
     if (metadata.size !== file.size) throw new HttpError(422, "AI 첨삭에 사용할 원본 파일의 크기를 확인하세요.", "AI_INVALID_MATERIAL");
     const description = JSON.stringify({ kind: file.role, pageOrder: file.order + 1, itemId: file.itemId ?? null });
-    attachments.push({ type: file.type, size: file.size, description, async open() {
+    attachments.push({ type: file.type, size: file.size, description, role: file.role, async open() {
       const object = await bucket.get(row.object_key, { onlyIf: { etagMatches: metadata.etag } });
       if (!object || !("body" in object)) throw new Error("AI attachment changed before upload");
       return object.body;

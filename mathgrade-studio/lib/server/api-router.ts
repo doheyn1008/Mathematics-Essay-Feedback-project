@@ -47,7 +47,7 @@ export async function routeApi(request: Request): Promise<Response> {
     return handleApi(legacyReadRequest(request, await productIdentity(request)));
   } catch (error) {
     if (error instanceof HttpError) return productJson({ error: error.message, code: error.code }, error.status);
-    console.error("Product operation failed", error instanceof Error ? error.message : "unknown");
+    console.error("Product operation failed");
     return productJson({ error: "처리 중 문제가 발생했습니다. 입력 내용을 유지하고 다시 시도하세요.", code: "OPERATION_FAILED" }, 500);
   }
 }
