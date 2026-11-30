@@ -1,4 +1,4 @@
 #qed-preview-root { display: flex; flex-direction: column; min-height: 100dvh; }
-.qed-preview-notice { position: fixed; bottom: 12px; right: 12px; z-index: 80; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; max-width: calc(100vw - 24px); padding: 10px 14px; border: 1px solid #000; border-radius: 0; background: #fff; box-shadow: none; font-size: .8125rem; }
+.qed-preview-notice { position: fixed; bottom: 12px; right: 12px; z-index: 80; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; max-width: calc(100vw - 24px); padding: 10px 14px; border: 1px solid #d4e2f4; border-radius: 9px; background: #fff; box-shadow: 0 4px 18px #16345a12; color: #16345a; font-size: .8125rem; }
 .qed-preview-notice a { text-decoration: underline; text-underline-offset: 3px; white-space: nowrap; }
 @media print { .qed-preview-notice { display: none; } }

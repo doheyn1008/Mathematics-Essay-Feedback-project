@@ -21,15 +21,18 @@ export function resultStatus(detail: SubmissionDetail["submission"]) {
 }
 const failureText = (failure: unknown) => failure instanceof Error ? failure.message : "처리하지 못했습니다. 다시 시도해 주세요.";
 
+const scoreState = (item: ItemFeedback) => item.maxScore <= 0 ? "partial" : item.score >= item.maxScore ? "correct" : item.score <= 0 ? "incorrect" : "partial";
+const scoreStateLabel = { correct: "기준 충족", incorrect: "다시 확인", partial: "보완 필요" };
+
 function ResultView({ version }: { version: FeedbackVersion }) {
   const result = version.result;
   return <div className="p-result">
     <div className="p-scorecard"><div><span className="p-eyebrow">EXAM REPORT</span><h2>시험 성적표</h2><p>{version.teacherReviewed ? "선생님 검토 완료" : version.authorType === "ai" ? "AI 첨삭 결과 · 선생님 검토 전" : "선생님 검토 초안 · 학생 비공개"}</p></div><div className="p-bigscore">{result.total}<small>/ {result.maximum}</small></div></div>
-    <div className="p-score-grid">{result.items.map(item => <div key={item.itemId}><span>{item.label}</span><strong>{item.score}<small> / {item.maxScore}</small></strong><div className="p-progress"><i style={{ width: `${Math.min(100, item.maxScore ? item.score / item.maxScore * 100 : 0)}%` }} /></div></div>)}</div>
+    <div className="p-score-grid">{result.items.map(item => <div key={item.itemId} data-score-state={scoreState(item)}><span>{item.label}</span><strong>{item.score}<small> / {item.maxScore}</small></strong><div className="p-progress"><i style={{ width: `${Math.min(100, item.maxScore ? item.score / item.maxScore * 100 : 0)}%` }} /></div></div>)}</div>
     <div className="p-summary"><h3>시험 총평</h3><p>{result.summary}</p></div>
     <p className="p-help">평가 근거: {result.basis === "provided" ? "등록된 시험별 평가 자료" : "일반 평가 기준"} · 대학의 공식 합격 판정이 아닙니다.</p>
     {!!result.uncertainties.length && <div className="p-note p-warning"><strong>판독·판단 확인 필요</strong><ul>{result.uncertainties.map((u, i) => <li key={i}>{u}</li>)}</ul></div>}
-    {result.items.map(item => <details className="p-feedback-item" key={item.itemId} open><summary><span>{item.label}</span><strong>{item.score} / {item.maxScore}점</strong><ChevronDown size={16} /></summary><dl><dt>평가 근거</dt><dd>{item.evidence || "별도 근거가 없습니다."}</dd><dt>개선 방향</dt><dd>{item.feedback || "추가 피드백이 없습니다."}</dd>{item.solution && <><dt>풀이 검토</dt><dd>{item.solution}</dd></>}{item.uncertainty && <><dt>확인할 부분</dt><dd className="p-warning-text">{item.uncertainty}</dd></>}</dl></details>)}
+    {result.items.map(item => <details className="p-feedback-item" key={item.itemId} open><summary><span>{item.label}</span><span className={`qed-score-state ${scoreState(item)}`}>{scoreStateLabel[scoreState(item)]}</span><strong>{item.score} / {item.maxScore}점</strong><ChevronDown size={16} /></summary><dl><dt>평가 근거</dt><dd>{item.evidence || "별도 근거가 없습니다."}</dd><dt>개선 방향</dt><dd>{item.feedback || "추가 피드백이 없습니다."}</dd>{item.solution && <><dt>풀이 검토</dt><dd>{item.solution}</dd></>}{item.uncertainty && <><dt>확인할 부분</dt><dd className="p-warning-text">{item.uncertainty}</dd></>}</dl></details>)}
     {result.questionResponse && <section className="p-answer-box"><h3><MessageSquare size={16} /> 제출 질문에 대한 답변</h3><p>{result.questionResponse}</p></section>}
   </div>;
 }

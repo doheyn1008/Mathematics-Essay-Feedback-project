@@ -20,7 +20,10 @@
     "deploy:check": "node scripts/deploy-cloudflare.mjs --dry-run",
     "deploy": "npm run build && node scripts/deploy-cloudflare.mjs",
     "db:migrate:local": "node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 migrations apply DB --local --config wrangler.json --persist-to .wrangler/state",
-    "db:migrate:remote": "node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 migrations apply DB --remote --config wrangler.json"
+    "db:migrate:remote": "node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 migrations apply DB --remote --config wrangler.json",
+    "prebuild": "node scripts/prepare-fonts.mjs",
+    "prebuild:sites": "node scripts/prepare-fonts.mjs",
+    "prebuild:preview": "node scripts/prepare-fonts.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",

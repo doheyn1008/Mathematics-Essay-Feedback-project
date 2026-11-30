@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 
 const base = process.env.QED_PREVIEW_URL;
 if (!base || new URL(base).protocol !== "https:") throw new Error("QED_PREVIEW_URL must be an HTTPS URL.");
+const expectedRevision = process.env.QED_PREVIEW_EXPECTED_REVISION;
+if (!/^[a-f0-9]{40}$/i.test(expectedRevision ?? "")) throw new Error("QED_PREVIEW_EXPECTED_REVISION must be the PR head SHA.");
 const deadline = Date.now() + 240_000;
 let verified = false;
 let lastError;
@@ -16,6 +18,8 @@ while (Date.now() < deadline && !verified) {
     }
     assert.equal(root.status, 200, "Homepage must return 200");
     const html = await root.text();
+    const revision = html.match(/name=["']?qed-preview-revision["']?\s+content=["']?([a-f0-9]{40}|local)/i)?.[1];
+    assert.equal(revision, expectedRevision.toLowerCase(), "Preview must serve the current PR revision");
     assert(html.includes("Q.E.D. · UI 미리보기"), "Expected UI preview title");
     assert(html.includes("수리논술 첨삭"), "Expected the real homepage content");
     const assets = [...html.matchAll(/(?:src|href)="(\/assets\/[^\"]+)"/g)].map(match => match[1]);

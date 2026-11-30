@@ -21,7 +21,7 @@ export function Landing({ error, data, demo }: { error: string; data: ProductSta
     <main id="home-content" tabIndex={-1}>
       {error && <p className="p-error" role="alert">{error}</p>}
       <section className="qed-intro" aria-labelledby="qed-title">
-        <div><h1 id="qed-title">수리논술 첨삭</h1><p className="qed-intro-description">문제와 손글씨 답안을 제출하고, 문항별 점수와 피드백을 확인하세요. 시험별 첨삭 기록에서 질문을 이어가고 결과를 PDF로 받을 수 있습니다.</p></div>
+        <div><span className="qed-kicker">풀이를 쓰고, 이해를 넓히다</span><h1 id="qed-title">풀이의 근거까지 살펴보는<br />수리논술 첨삭</h1><p className="qed-intro-description">문제와 손글씨 답안을 제출하고, 문항별 점수와 피드백을 확인하세요. 시험별 첨삭 기록에서 질문을 이어가고 결과를 PDF로 받을 수 있습니다.</p></div>
         <aside className="qed-start" aria-label="이용 시작"><h2>{data.user ? `${data.profile?.displayName || data.user.name} 님` : "Q.E.D. 이용하기"}</h2><p>{data.user ? "작업대에서 제출한 답안과 첨삭 기록을 확인하세요." : "전화번호 인증 후 무료 첨삭 1회. 제공 여부는 계정의 인증·이용 상태에서 확인하세요."}</p><div className="actions"><a className="button primary" href={data.user ? workspace : "/login"}>{data.user ? "내 작업대" : "로그인 · 회원가입"}</a><a className="qed-text-link" href="/?demo=1">예시 작업대 둘러보기</a></div></aside>
       </section>
       <div className="qed-home-columns">
@@ -45,7 +45,7 @@ export function Landing({ error, data, demo }: { error: string; data: ProductSta
             <div className="qed-feedback-title"><span>첨삭 노트</span><span>논리 전개</span></div>
             <h3 data-qed-reveal>기준값 확인이 필요합니다</h3>
             <p>보조함수 설정과 도함수 계산은 맞습니다. 증가함수라는 사실만으로 함수값이 양수라고 결론 낼 수는 없습니다.</p>
-            <dl className="qed-criteria"><div><dt>보조함수 설정</dt><dd>충족</dd></div><div><dt>도함수 계산</dt><dd>충족</dd></div><div><dt>기준값과 결론 연결</dt><dd className="qed-needs-work">보완 필요</dd></div></dl>
+            <dl className="qed-criteria"><div><dt>보조함수 설정</dt><dd className="qed-status-success">충족</dd></div><div><dt>도함수 계산</dt><dd className="qed-status-success">충족</dd></div><div><dt>기준값과 결론 연결</dt><dd className="qed-needs-work">보완 필요</dd></div></dl>
             <div className="qed-revision" data-qed-reveal><h4>보완 예시</h4><p>g(0) = 0이고, x &gt; 0에서 g′(x) &gt; 0이므로 g(x) &gt; g(0) = 0이다.</p></div>
             <p className="qed-example-caption">실제 대학의 기출·채점 결과가 아닙니다. AI 검토 결과와 선생님이 확인한 내용은 작업대에서 구분해 표시합니다.</p>
           </aside>

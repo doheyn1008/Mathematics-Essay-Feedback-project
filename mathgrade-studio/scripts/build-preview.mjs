@@ -27,7 +27,10 @@ try {
   const index = resolve(output, "index.html");
   const html = await readFile(index, "utf8");
   if (!html.includes("<!--qed-home-->")) throw new Error("Preview homepage insertion point is missing.");
-  const rendered = html.replace("<!--qed-home-->", renderHome());
+  const candidate = process.env.COMMIT_REF ?? process.env.GITHUB_SHA ?? "local";
+  const revision = /^[a-f0-9]{40}$/i.test(candidate) ? candidate.toLowerCase() : "local";
+  const rendered = html.replace("<!--qed-home-->", renderHome())
+    .replace("</head>", `<meta name="qed-preview-revision" content="${revision}"></head>`);
   if (!rendered.includes("수리논술 첨삭")) throw new Error("Preview homepage was not rendered.");
   const assets = [...rendered.matchAll(/(?:src|href)="(\/assets\/[^\"]+)"/g)].map(match => match[1]);
   if (!assets.some(asset => asset.endsWith(".js")) || !assets.some(asset => asset.endsWith(".css"))) throw new Error("Preview JavaScript or stylesheet is missing.");
