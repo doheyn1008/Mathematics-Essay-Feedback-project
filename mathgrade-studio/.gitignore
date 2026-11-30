@@ -43,3 +43,12 @@ yarn-error.log*
 
 # OS metadata
 .DS_Store
+
+# Standalone UI preview output
+/dist-preview/
+/.preview-render/
+
+# Verified build-time web font
+/public/fonts/PretendardVariable.woff2
+
+/ui-review/
