@@ -9,6 +9,11 @@ let lastError;
 while (Date.now() < deadline && !verified) {
   try {
     const root = await fetch(base, { signal: AbortSignal.timeout(15_000), cache: "no-store" });
+    if (root.status === 401 || root.status === 403) {
+      const error = new Error(`Hosted preview requires access (HTTP ${root.status}); page content is unverified.`);
+      error.name = "PreviewAccessRequired";
+      throw error;
+    }
     assert.equal(root.status, 200, "Homepage must return 200");
     const html = await root.text();
     assert(html.includes("Q.E.D. · UI 미리보기"), "Expected UI preview title");
@@ -28,6 +33,7 @@ while (Date.now() < deadline && !verified) {
     verified = true;
     console.log(`Verified hosted Q.E.D. homepage, JavaScript, stylesheets and client routes: ${base}`);
   } catch (error) {
+    if (error?.name === "PreviewAccessRequired") throw error;
     lastError = error;
     if (Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 15_000));
   }
