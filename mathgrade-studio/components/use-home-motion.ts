@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useRef } from "react";
 
-/** Movement and line drawing only: every frame keeps the same black/white palette. */
+/** Purposeful entrance and line drawing, with reduced-motion support. */
 export function useHomeMotion() {
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {

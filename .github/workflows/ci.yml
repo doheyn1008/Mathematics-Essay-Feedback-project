@@ -49,6 +49,19 @@ jobs:
           name: qed-ui-preview
           path: mathgrade-studio/dist-preview/
           retention-days: 7
+      - name: Install browser review tools
+        run: |
+          npm install --prefix "$RUNNER_TEMP/qed-browser" --no-save --package-lock=false playwright@1.57.0
+          "$RUNNER_TEMP/qed-browser/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Review built UI in Chromium
+        run: QED_PLAYWRIGHT_MODULE="$RUNNER_TEMP/qed-browser/node_modules/playwright/index.mjs" node scripts/review-ui.mjs
+      - name: Upload browser review screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qed-ui-browser-review
+          path: mathgrade-studio/ui-review/
+          retention-days: 7
       - name: Verify hosted preview page and assets
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         # Hosting access is managed outside this repository; a protected preview

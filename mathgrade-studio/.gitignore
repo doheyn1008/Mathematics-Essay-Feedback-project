@@ -50,3 +50,5 @@ yarn-error.log*
 
 # Verified build-time web font
 /public/fonts/PretendardVariable.woff2
+
+/ui-review/
