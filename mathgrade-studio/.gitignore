@@ -43,3 +43,7 @@ yarn-error.log*
 
 # OS metadata
 .DS_Store
+
+# Standalone UI preview output
+/dist-preview/
+/.preview-render/

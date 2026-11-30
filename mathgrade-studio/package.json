@@ -16,6 +16,7 @@
     "check": "tsc --noEmit",
     "dev:sites": "node scripts/run-framework.mjs dev --sites",
     "build:sites": "node scripts/run-framework.mjs build --sites",
+    "build:preview": "node scripts/build-preview.mjs",
     "deploy:check": "node scripts/deploy-cloudflare.mjs --dry-run",
     "deploy": "npm run build && node scripts/deploy-cloudflare.mjs",
     "db:migrate:local": "node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 migrations apply DB --local --config wrangler.json --persist-to .wrangler/state",

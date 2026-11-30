@@ -40,3 +40,11 @@ jobs:
         run: npm run deploy:check
       - name: Build optional Sites target
         run: npm run build:sites
+
+      - name: Build standalone UI preview
+        run: npm run build:preview
+      - name: Verify hosted preview page and assets
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          QED_PREVIEW_URL: https://deploy-preview-${{ github.event.number }}--helpful-hummingbird-acf315.netlify.app
+        run: node scripts/check-preview-url.mjs

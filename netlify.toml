@@ -1,0 +1,11 @@
+# The live application remains a Cloudflare Worker. Netlify hosts UI previews.
+[build]
+  base = "mathgrade-studio"
+
+[context.deploy-preview]
+  command = "npm run build:preview"
+  publish = "dist-preview"
+
+[context.deploy-preview.environment]
+  NODE_VERSION = "24"
+  NETLIFY_NEXT_PLUGIN_SKIP = "true"
