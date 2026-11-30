@@ -384,3 +384,7 @@ body .qed-home .qed-primary-nav > a { display: inline-flex; }
   .p-workspace .account small { display: none; }
   .p-workspace .avatar { width: 30px; height: 30px; }
 }
+@media (max-width: 360px) {
+  .qed-home .qed-equation { flex-wrap: nowrap; white-space: nowrap; overflow-x: auto; font-size: 18px; gap: 4px; }
+  .qed-home .qed-fraction { font-size: 17px; }
+}
