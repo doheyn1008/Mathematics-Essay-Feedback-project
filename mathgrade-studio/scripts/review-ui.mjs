@@ -51,6 +51,8 @@ try {
   await capture(page, 'workspace-desktop', false);
   report.workspaceButtons = await page.locator('button').allTextContents();
   await page.locator('.p-record').first().click();
+  await capture(page, 'students-desktop', false);
+  await page.locator('.p-record').first().click();
   await page.locator('.p-detail').waitFor();
   await capture(page, 'feedback-desktop', false);
   await page.goto(base + '/login', { waitUntil: 'networkidle' });
@@ -66,7 +68,11 @@ try {
     await page.locator('.p-record').first().waitFor();
     await capture(page, 'workspace-' + width, false);
     await page.locator('.p-record').first().click();
+    await page.locator('.p-record').first().click();
+    await page.locator('.p-detail').waitFor();
     await capture(page, 'feedback-' + width, false);
+    await page.locator('.p-feedback-item').first().scrollIntoViewIfNeeded();
+    await capture(page, 'feedback-reading-' + width, false);
     await page.goto(base + '/login', { waitUntil: 'networkidle' });
     await capture(page, 'login-' + width);
   }

@@ -358,3 +358,14 @@ body .qed-auth > .p-logo { margin-bottom: 26px; }
 body .qed-auth .p-card > p { margin-top: 10px; font-size: 14px; color: var(--qed-muted); }
 body .qed-auth .p-form > .button.primary { align-self: stretch; }
 body .qed-auth .p-form { gap: 20px; }
+
+/* Keep legacy selectors from hiding navigation or introducing off-brand surfaces. */
+.qed-home .qed-primary-nav > a, .qed-home .qed-utility nav > a { display: inline-flex; }
+.qed-home .qed-masthead .p-logo strong { font-size: 30px; }
+.p-workspace .sidebar-bottom { background: #fff; }
+body .p-detail-first-score, body .p-line-score { color: var(--qed-navy); background: var(--qed-blue-soft); }
+body .p-line-result, body .p-line-result-foot, body .p-social-login, body .p-link-row, body .p-point-purchase { border-color: var(--qed-line); }
+body .p-line-form input[readonly] { background: var(--qed-canvas); }
+body .p-record-score-pair strong { color: var(--qed-navy); font-size: 15px; }
+body .p-exam-fields > label, body .p-contribution-fields > label { font-size: 14px; }
+body .p-account-identity .avatar { background: var(--qed-blue-soft); color: var(--qed-navy); }
