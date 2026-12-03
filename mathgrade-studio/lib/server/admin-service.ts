@@ -9,7 +9,7 @@ import type {
   CustomerRole,
 } from "../admin-types";
 import { requireAdmin, type AdminActor } from "./admin-auth";
-import { gradingProvider } from "./ai-provider";
+import { gradingProviderStatus } from "./ai-provider";
 import { aiAdminState, stopAi, updateAiPolicy } from "./ai-usage";
 import { getEntitlement, isOwnerAccount, productDatabase, productJson, readProductJson } from "./product-auth";
 import { HttpError } from "./validation";
@@ -306,7 +306,7 @@ export async function handleAdminApi(request: Request, path: string): Promise<Re
     }
   }
   if (path === "ai" || path === "ai/stop") {
-    if (request.method === "GET" && path === "ai") return productJson(await aiAdminState(db, Boolean(gradingProvider())));
+    if (request.method === "GET" && path === "ai") return productJson(await aiAdminState(db, gradingProviderStatus()));
     if (request.method === "POST") {
       const policy = path === "ai/stop" ? await stopAi(db, actor.id)
         : await updateAiPolicy(db, actor.id, await readProductJson(request));

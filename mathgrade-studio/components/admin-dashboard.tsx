@@ -391,6 +391,7 @@ function CustomerDetail({ id, onBack, onAuthError }: { id: string; onBack(): voi
 }
 
 const usd = new Intl.NumberFormat("ko-KR", { style: "currency", currency: "USD", maximumFractionDigits: 6 });
+const aiProviderLabels = { openai: "OpenAI API", "azure-openai": "Azure OpenAI" } as const;
 
 function AiPolicyForm({ initial, refresh, onAuthError }: { initial: AiAdminState; refresh: () => void; onAuthError: (error: AdminApiError) => void }) {
   const [state, setState] = useState(initial);
@@ -413,7 +414,8 @@ function AiPolicyForm({ initial, refresh, onAuthError }: { initial: AiAdminState
       setNotice(stop ? "새 AI 첨삭 요청을 중지했습니다." : "AI 사용 설정을 저장했습니다.");
       try {
         const usage = await adminRequest<AiAdminState>("/api/admin/ai");
-        setState(current => ({ ...current, configured: usage.configured, day: usage.day, today: usage.today, total: usage.total }));
+        setState(current => ({ ...current, configured: usage.configured, provider: usage.provider, model: usage.model,
+          day: usage.day, today: usage.today, total: usage.total }));
       } catch (cause) {
         if (cause instanceof AdminApiError && isAccessError(cause)) onAuthError(cause);
         else setError("설정은 저장되었습니다. 사용량을 불러오지 못했으니 새로고침해 주세요.");
@@ -430,7 +432,11 @@ function AiPolicyForm({ initial, refresh, onAuthError }: { initial: AiAdminState
         <div><h2>AI 채점 설정</h2><p>{state.configured ? state.paused ? "관리자 중지 중" : "요청 허용 중" : "공급자 환경변수 설정 필요"}</p></div>
         <button type="button" className="mg-admin-button" onClick={() => void save(true)} disabled={busy}>AI 긴급 중지</button>
       </div>
-      <p className="mg-admin-hint">긴급 중지는 새 호출에 적용됩니다. 이미 Azure로 보낸 요청은 완료될 수 있습니다.</p>
+      <dl className="mg-admin-definition">
+        <div><dt>공급자</dt><dd>{state.provider ? aiProviderLabels[state.provider] : "설정 필요"}</dd></div>
+        <div><dt>{state.provider === "azure-openai" ? "모델 배포 이름" : "모델"}</dt><dd>{state.model ?? "설정 필요"}</dd></div>
+      </dl>
+      <p className="mg-admin-hint">긴급 중지는 새 호출과 아직 저장되지 않은 첨삭 결과에 적용됩니다. 이미 공급자에 보낸 요청에는 비용이 발생할 수 있습니다.</p>
       <form key={state.revision} className="mg-admin-role-form" onSubmit={event => { event.preventDefault(); void save(false, new FormData(event.currentTarget)); }}>
         <label><input type="checkbox" name="paused" defaultChecked={state.paused} disabled={busy} /> AI 첨삭 중지</label>
         <label className="mg-admin-field">사용자별 일일 횟수<input name="userDailyLimit" type="number" min={1} max={100} required defaultValue={state.userDailyLimit} disabled={busy} /></label>

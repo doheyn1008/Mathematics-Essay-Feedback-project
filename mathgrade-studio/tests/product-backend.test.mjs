@@ -163,6 +163,19 @@ function mockAzure(t, handler) {
   return t.mock.method(globalThis, 'fetch', handler).mock;
 }
 
+function mockOpenAI(t, handler) {
+  runtime.AI_GRADING_PROVIDER = 'openai';
+  runtime.OPENAI_API_KEY = 'openai-test-placeholder';
+  return t.mock.method(globalThis, 'fetch', async (url, request) => {
+    assert.equal(String(url), 'https://api.openai.com/v1/responses');
+    const headers = new Headers(request.headers);
+    assert.equal(headers.get('authorization'), 'Bearer openai-test-placeholder');
+    assert.equal(headers.has('api-key'), false);
+    assert.equal(request.redirect, 'manual');
+    return handler(url, request);
+  }).mock;
+}
+
 const syntheticProblem = '다항식 P(x)=x²-4x+4의 최솟값과 그 근거를 쓰시오.';
 const syntheticRubric = { itemId: 'q1', label: '1번', maxScore: 10, solution: String.raw`\(P(x)=(x-2)^2\)`,
   alternatives: ['도함수의 부호 변화로 최솟값을 구한다.'], criteria: [
@@ -171,8 +184,8 @@ const syntheticRubric = { itemId: 'q1', label: '1번', maxScore: 10, solution: S
   ],
 };
 
-function gradedStages(t, hooks = {}) {
-  return mockAzure(t, async (_url, request) => {
+function gradedStages(t, hooks = {}, mock = mockAzure) {
+  return mock(t, async (_url, request) => {
     const payload = await new Response(request.body).json();
     const form = payload.text.format.name;
     const content = payload.input[0].content;
@@ -200,7 +213,7 @@ function gradedStages(t, hooks = {}) {
     if (form === 'qed_assessment_verification') value = { passed: true, issues: [] };
     value = hooks.transform?.(form, value) ?? value;
     assert.ok(value, `unexpected structured output ${form}`);
-    return Response.json({ status: 'completed', usage: azureUsage, output: [
+    return Response.json({ status: 'completed', usage: hooks.usage?.(form) ?? azureUsage, output: [
       { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: JSON.stringify(value) }] },
     ] });
   });
@@ -556,6 +569,118 @@ test('Azure grades text and inline images/PDF through the existing teacher revie
   assert.deepEqual({ ...usage }, { outcome: 'completed', input_tokens: 110, cached_input_tokens: 10, output_tokens: 50, estimated_cost_microusd: 126 });
   assert.equal((await f.call(path, 'student', { revision: 2 })).value.code, 'ANALYSIS_ALREADY_COMPLETED');
   assert.equal(fetchMock.callCount(), 1);
+});
+
+test('OpenAI uses server-side bearer auth, inline attachments and the selected model without Azure pricing overrides', async t => {
+  const f = fixture(t);
+  const { work } = await f.base();
+  const image = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const submission = await f.submit('student', work.id, { answerText: '정의역을 확인합니다.' }, [{ role: 'answer', type: 'image/png', bytes: image }]);
+  runtime.AZURE_OPENAI_API_KEY = 'azure-test-placeholder';
+  runtime.AZURE_OPENAI_BASE_URL = 'https://other-resource.openai.azure.com/openai/v1/';
+  runtime.AI_INPUT_TOKEN_LIMIT = '1';
+  runtime.AI_OUTPUT_USD_PER_MILLION = '0.001';
+  runtime.OPENAI_MODEL = 'gpt-5.4-mini';
+  f.sqlite.exec('UPDATE product_ai_policy SET paused = 0');
+  const upstream = mockOpenAI(t, async (_url, request) => {
+    const body = await new Response(request.body).text();
+    const payload = JSON.parse(body);
+    assert.equal(payload.model, 'gpt-5.4-mini');
+    assert.equal(payload.store, false);
+    assert.equal(payload.service_tier, 'default');
+    assert.equal(payload.truncation, 'disabled');
+    assert.equal(payload.max_output_tokens, 8192);
+    assert.equal(payload.text.format.strict, true);
+    const content = payload.input[0].content;
+    assert.equal(JSON.parse(content[0].text).answerText, submission.answerText);
+    assert.ok(content.some(part => part.type === 'input_file' && part.file_data.startsWith('data:application/pdf;base64,')));
+    assert.ok(content.some(part => part.type === 'input_image' && part.image_url === `data:image/png;base64,${Buffer.from(image).toString('base64')}`));
+    assert.ok(!body.includes(submission.studentName) && !body.includes('test-placeholder'));
+    return azureResponse();
+  });
+  await f.ok(`submissions/${submission.id}/analyze`, 'student', { revision: 1 });
+  assert.equal((await f.ok('state', 'teacher')).entitlement.used, 1);
+  assert.ok(!('provider' in (await f.ok('state', 'student')).capabilities));
+  const attempt = f.sqlite.prepare(`SELECT provider, deployment, input_tokens, cached_input_tokens, output_tokens,
+    reserved_cost_microusd AS reserved, estimated_cost_microusd AS cost FROM product_ai_attempts`).get();
+  assert.deepEqual({ ...attempt }, { provider: 'openai', deployment: 'gpt-5.4-mini', input_tokens: 110,
+    cached_input_tokens: 10, output_tokens: 50, reserved: 336864, cost: 301 });
+  assert.equal(upstream.callCount(), 1);
+});
+
+test('OpenAI configuration, redacted errors, and emergency stop never fall back to Azure or debit the student', async t => {
+  const f = fixture(t);
+  await f.register('student', 'personal', true);
+  const submission = await personalAnswer(f, 'openai-no-fallback', '합성 수학 답안');
+  runtime.ADMIN_OWNER_EMAIL = 'owner@example.test';
+  runtime.ADMIN_SITE_ORIGIN = 'https://example.test';
+  const admin = (path, body) => f.call(`/api/admin/ai${path}`, 'owner', body, { email: runtime.ADMIN_OWNER_EMAIL });
+  const status = async (provider, model, configured) => {
+    const response = await admin('');
+    assert.equal(response.status, 200);
+    assert.deepEqual([response.value.provider, response.value.model, response.value.configured], [provider, model, configured]);
+    assert.doesNotMatch(JSON.stringify(response.value), /test-placeholder/);
+  };
+  const analyze = () => f.call(`submissions/${submission.id}/analyze`, 'student', { revision: 1 });
+  runtime.AZURE_OPENAI_API_KEY = 'azure-test-placeholder';
+  await status('azure-openai', 'qed-mini', true);
+  let stop = false;
+  const upstream = mockOpenAI(t, async () => {
+    if (!stop) return new Response('openai-test-placeholder', { status: 401 });
+    assert.equal((await admin('/stop', {})).status, 200);
+    return azureResponse(result([{ id: 'q1', label: '1번', maxScore: 10 }]));
+  });
+  delete runtime.OPENAI_API_KEY;
+  await status('openai', 'gpt-5.4-mini', false);
+  assert.equal((await analyze()).value.code, 'AI_NOT_CONFIGURED');
+  runtime.OPENAI_API_KEY = 'openai-test-placeholder';
+  runtime.OPENAI_MODEL = 'openai-test-placeholder';
+  await status('openai', null, false);
+  assert.equal((await analyze()).value.code, 'AI_NOT_CONFIGURED');
+  assert.equal(upstream.callCount(), 0);
+  assert.equal(f.sqlite.prepare('SELECT COUNT(*) AS count FROM product_ai_attempts').get().count, 0);
+  delete runtime.OPENAI_MODEL;
+  await status('openai', 'gpt-5.4-mini', true);
+  f.sqlite.exec('UPDATE product_ai_policy SET paused = 0');
+  const failure = await analyze();
+  assert.equal(failure.value.code, 'AI_PROVIDER_FAILURE');
+  assert.doesNotMatch(JSON.stringify(failure.value), /test-placeholder/);
+  stop = true;
+  assert.equal((await analyze()).value.code, 'AI_PAUSED');
+  assert.equal((await analyze()).value.code, 'AI_PAUSED');
+  assert.equal(upstream.callCount(), 2);
+  assert.equal((await f.ok('state', 'student')).entitlement.used, 0);
+  assert.equal((await f.ok(`submissions/${submission.id}`, 'student')).submission.latestVersion, null);
+  const recorded = f.sqlite.prepare('SELECT outcome, estimated_cost_microusd AS cost FROM product_ai_attempts ORDER BY rowid').all();
+  assert.deepEqual(recorded.map(row => [row.outcome, row.cost]), [['AI_PROVIDER_FAILURE', null], ['AI_PAUSED', 301]]);
+});
+
+test('OpenAI v2 applies long-context and cache-write rates per Responses call while aggregating tokens', async t => {
+  const f = fixture(t);
+  await f.register('student', 'personal', true);
+  turnOnGradingV2(f);
+  runtime.OPENAI_MODEL = 'gpt-6-luna';
+  const usage = input_tokens => ({ input_tokens, input_tokens_details: { cached_tokens: 100, cache_write_tokens: 200 }, output_tokens: 50 });
+  const upstream = gradedStages(t, { request(_form, _input, _content, payload) {
+    assert.equal(payload.model, 'gpt-6-luna');
+  }, usage(form) {
+    if (form === 'qed_independent_rubric') return usage(272000);
+    if (form === 'qed_criterion_assessment') return usage(272001);
+    return azureUsage;
+  } }, mockOpenAI);
+  const submission = await personalAnswer(f, 'openai-v2-pricing', '합성 수학 답안');
+  const path = `submissions/${submission.id}/analyze`;
+  f.sqlite.exec('UPDATE product_ai_policy SET daily_budget_microusd = 805931');
+  assert.equal((await f.call(path, 'student', { revision: 1 })).value.code, 'AI_BUDGET_LIMIT');
+  assert.equal(upstream.callCount(), 0);
+  f.sqlite.exec('UPDATE product_ai_policy SET daily_budget_microusd = 805932');
+  const graded = await f.ok(path, 'student', { revision: 1 });
+  assert.equal(graded.submission.latestVersion.result.grading.provider, 'openai');
+  const attempt = f.sqlite.prepare(`SELECT deployment, input_tokens, cached_input_tokens, output_tokens,
+    reserved_cost_microusd AS reserved, estimated_cost_microusd AS cost FROM product_ai_attempts`).get();
+  assert.deepEqual({ ...attempt }, { deployment: 'gpt-6-luna', input_tokens: 544111, cached_input_tokens: 210,
+    output_tokens: 150, reserved: 805932, cost: 81686 });
+  assert.equal(upstream.callCount(), 3);
 });
 
 test('Azure streams a 12 MiB PDF and more than 12 combined attachments in one request', async t => {
