@@ -504,7 +504,7 @@ async function analysisEligibility(db: D1Database, item: ExamSubmission) {
 
 /** Internal provider completion hook. Never exposed as an HTTP endpoint or callable by a browser. */
 export async function ingestAnalysisResult(db: D1Database, id: string, expectedRevision: number, rawResult: unknown,
-  attempt?: { id: string; provider: GradingProvider; usage: AiUsage | null; usageComplete?: boolean; advanced?: Awaited<ReturnType<typeof gradeWithRubric>> }): Promise<ExamSubmission> {
+  attempt?: { id: string; provider: GradingProvider; usage: AiUsage | null; usageComplete?: boolean; stages?: readonly AiUsage[]; advanced?: Awaited<ReturnType<typeof gradeWithRubric>> }): Promise<ExamSubmission> {
   const item = await fetchSubmission(db, id);
   revision(expectedRevision, item.revision);
   const { isTrial, payer, entitlement, ownerFunded } = await analysisEligibility(db, item);
@@ -527,10 +527,13 @@ export async function ingestAnalysisResult(db: D1Database, id: string, expectedR
   const reward = usageRewardPolicy();
   const rewardWrites: D1PreparedStatement[] = [];
   if (!ownerFunded && item.exam.originContributionId && reward.amount !== null && entitlement?.plan === "personal_premium") rewardWrites.push(db.prepare("INSERT OR IGNORE INTO product_point_events (id,user_id,contribution_id,learner_id,kind,amount,policy_version,created_at) SELECT ?,c.contributor_id,c.id,?,'usage_reward',?,?,? FROM product_contributions c WHERE c.id = ? AND c.status = 'published' AND c.contributor_id != ? AND EXISTS (SELECT 1 FROM product_usage WHERE id = ?)").bind(makeId(),item.studentId,reward.amount,reward.version,timestamp,item.exam.originContributionId,item.studentId,usageId));
-  const policyGate = attempt?.advanced ? ` AND EXISTS (SELECT 1 FROM product_ai_attempts a JOIN product_ai_policy p ON p.id=1
-    WHERE a.id = ? AND a.outcome IS NULL AND a.lease_until > ? AND p.paused = 0)
-    AND (? IS NULL OR EXISTS (SELECT 1 FROM product_problem_bank WHERE id=? AND status='verified' AND (rights_until IS NULL OR rights_until>?)))` : "";
-  const policyArgs = attempt?.advanced ? [attempt.id, timestamp, attempt.advanced.officialId ?? null, attempt.advanced.officialId ?? null, timestamp] : [];
+  let policyGate = attempt ? ` AND EXISTS (SELECT 1 FROM product_ai_attempts a JOIN product_ai_policy p ON p.id=1
+    WHERE a.id = ? AND a.outcome IS NULL AND a.lease_until > ? AND p.paused = 0)` : "";
+  const policyArgs = attempt ? [attempt.id, timestamp] : [];
+  if (attempt?.advanced?.officialId) {
+    policyGate += " AND EXISTS (SELECT 1 FROM product_problem_bank WHERE id=? AND status='verified' AND (rights_until IS NULL OR rights_until>?))";
+    policyArgs.push(attempt.advanced.officialId, timestamp);
+  }
   const update = isTrial
     ? db.prepare("UPDATE product_submissions SET data = ?, revision = ? WHERE id = ? AND revision = ? AND EXISTS (SELECT 1 FROM product_phone_trials WHERE user_id = ? AND used_submission_id IS NULL)" + policyGate).bind(JSON.stringify(updated),updated.revision,id,item.revision,payer,...policyArgs)
     : ownerFunded
@@ -544,7 +547,7 @@ export async function ingestAnalysisResult(db: D1Database, id: string, expectedR
     db.prepare("INSERT INTO product_versions (id, submission_id, version, published, data, created_at) SELECT ?, ?, ?, ?, ?, ? FROM product_submissions WHERE id = ? AND revision = ? AND json_extract(data, '$.latestVersion.id') = ?").bind(version.id, id, version.version, published ? 1 : 0, JSON.stringify(version), timestamp, id, updated.revision, version.id),
     db.prepare("INSERT INTO product_usage (id, user_id, submission_id, created_at) SELECT ?, ?, ?, ? FROM product_versions WHERE id = ?").bind(usageId, payer, id, timestamp, version.id),
     ...(!ownerFunded ? [debit] : []),
-    ...(attempt ? [finishAiAttemptWrite(db, attempt.id, attempt.provider, "completed", attempt.usage, false, usageId, attempt.usageComplete)] : []),
+    ...(attempt ? [finishAiAttemptWrite(db, attempt.id, attempt.provider, "completed", attempt.usage, false, usageId, attempt.usageComplete, attempt.stages)] : []),
     ...notices, ...rewardWrites,
   ]);
   if (!writes[0].meta.changes) throw new HttpError(409, "기록, 이용권 또는 AI 정책이 변경되었습니다.", "REVISION_CONFLICT");
@@ -582,8 +585,10 @@ async function analyze(id: string, body: Record<string, unknown>, user: ProductU
     advanced ? gradingV2Calls(input) : 1);
   let usage: AiUsage | null = null;
   let usageComplete = true;
+  const stages: AiUsage[] = [];
   const meter = (next: AiUsage | null) => {
     if (!next) { usageComplete = false; return; }
+    stages.push(next);
     usage = { input_tokens: (usage?.input_tokens ?? 0) + next.input_tokens, output_tokens: (usage?.output_tokens ?? 0) + next.output_tokens,
       input_tokens_details: { cached_tokens: (usage?.input_tokens_details?.cached_tokens ?? 0) + (next.input_tokens_details?.cached_tokens ?? 0) } };
   };
@@ -598,17 +603,18 @@ async function analyze(id: string, body: Record<string, unknown>, user: ProductU
     if (advanced) {
       const grading = await gradeWithRubric(db, provider, input, item, attempt, guard, meter, originalPdfSha256);
       await guard();
-      updated = await ingestAnalysisResult(db, id, item.revision, grading.result, { id: attempt, provider, usage, usageComplete, advanced: grading });
+      updated = await ingestAnalysisResult(db, id, item.revision, grading.result, { id: attempt, provider, usage, usageComplete, stages, advanced: grading });
     } else {
+      await guard();
       const response = await provider.grade(input);
       usage = response.usage;
-      await requireAnalysisAccess(db, item, user.id);
+      await guard();
       updated = await ingestAnalysisResult(db, id, item.revision, response.result, { id: attempt, provider, usage });
     }
   } catch (error) {
     const providerError = error instanceof AiProviderError ? error : null;
     await finishAiAttemptWrite(db, attempt, provider, error instanceof HttpError ? error.code : "OPERATION_FAILED",
-      advanced ? usage : providerError?.usage ?? usage, (advanced && usageComplete && !usage) || providerError?.rejected, null, usageComplete).run();
+      advanced ? usage : providerError?.usage ?? usage, (advanced && usageComplete && !usage) || providerError?.rejected, null, usageComplete, advanced ? stages : undefined).run();
     throw error;
   }
   const finalAccess = await submissionAccess(db, updated, user.id);

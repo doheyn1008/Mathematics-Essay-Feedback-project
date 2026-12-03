@@ -1,8 +1,33 @@
-# Azure OpenAI 채점 운영
+# AI 채점 공급자 운영
 
-Q.E.D.는 Cloudflare Worker에서 Azure OpenAI Responses API를 호출합니다. 기본 배포 이름은 `qed-mini`이며 Azure 모델은 `gpt-5-mini`입니다. 제출 자료를 저장할 때에는 Azure를 호출하지 않습니다. 회원이 성적표에서 **AI 첨삭 요청**을 선택하면 해당 자료를 전송합니다.
+Q.E.D.는 회원이 성적표에서 **AI 첨삭 요청**을 선택하면 Cloudflare Worker에서 설정한 공급자의 Responses API를 호출합니다. 기본 공급자는 Azure OpenAI이며, Azure 배포 기본 이름은 `qed-mini`입니다. 공급자 변경은 배포 설정으로 관리합니다.
 
-## Worker 설정
+## 일반 OpenAI API 전환 및 롤백
+
+OpenAI를 선택한 Worker는 `https://api.openai.com/v1/responses`에만 요청합니다. 키 누락, 미지원 모델, 공급자 오류 또는 한도 초과 시 요청이 종료됩니다. Azure는 운영자가 공급자 설정을 변경한 뒤 이용할 수 있습니다.
+
+| Worker 설정 | 값 |
+| --- | --- |
+| `AI_GRADING_PROVIDER` | 일반 변수 `openai` |
+| `OPENAI_MODEL` | 일반 변수 `gpt-5.4-mini` 또는 `gpt-6-luna`. 생략하면 `gpt-5.4-mini`를 사용합니다. |
+| `OPENAI_API_KEY` | 대상 Cloudflare Worker의 **Secret**. Dashboard의 Settings → Variables and Secrets에서 Secret 유형으로 등록합니다. |
+
+| OpenAI 모델 | 예약용 입력 상한 | 백만 입력 토큰 | 백만 캐시 입력 토큰 | 백만 출력 토큰 | 호출당 최대 예약액 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `gpt-5.4-mini` | 400,000 | $0.75 | $0.075 | $4.50 | $0.336864 |
+| `gpt-6-luna` | 1,050,000 | $0.10 | $0.01 | $0.50 | $0.268644 |
+
+Standard 글로벌 단가와 모델의 공개 컨텍스트 한도를 사용합니다. 출력은 호출당 최대 8,192토큰입니다. `gpt-6-luna`의 기본 30분 캐시 쓰기는 백만 토큰당 $0.125입니다. 한 호출의 입력이 272,000토큰을 넘으면 해당 호출 전체의 입력과 캐시 단가를 두 배, 출력 단가를 1.5배로 계산합니다. 사용량이 있는 호출은 실제 토큰으로 정산하며, 확인할 수 없는 호출은 최대 예약액을 유지합니다. Azure의 `AI_INPUT_*`, `AI_CACHED_INPUT_*`, `AI_OUTPUT_*` 설정은 Azure에만 적용됩니다. [GPT-5.4 mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini) · [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna)
+
+1. **AI 긴급 중지**를 적용합니다. 배포할 코드를 확인하고, 기존 운영 Worker 이름·도메인·D1·R2 바인딩과 `ADMIN_SITE_ORIGIN`을 유지합니다.
+2. 앱 폴더 `mathgrade-studio`에서 `npm ci`를 실행하고 운영 설정을 사용하는 상태에서 `npm run db:migrate:remote`를 실행합니다. 공급자 전환 자체에는 추가 SQL이 없으며, 고도화 채점이 아직 배포되지 않았다면 `0012`부터 `0014`까지 대기 중인 변경이 적용되어야 합니다.
+3. 같은 Worker에 `OPENAI_API_KEY`를 Secret으로 등록합니다. 소스, `wrangler.json`, 공개 빌드 변수 및 명령 인수에는 키 값을 넣지 않습니다. 롤백에 사용할 Azure Secret과 배포 설정은 유지합니다. [Cloudflare Worker Secrets](https://developers.cloudflare.com/workers/configuration/secrets/)
+4. 운영에서 사용하는 `mathgrade-studio/wrangler.json`의 기존 `vars`에 `AI_GRADING_PROVIDER`와 `OPENAI_MODEL`을 추가합니다. `npm run build`, `npm run deploy:check`, `npm run deploy` 순서로 실행합니다. 이후 Wrangler 배포에도 설정이 유지되도록 운영 설정 파일을 기준으로 관리합니다.
+5. `/admin`의 **AI 사용 관리**에서 `OpenAI API`, 선택한 모델, 관리자 중지 상태를 확인합니다. 스테이징에서 합성 텍스트와 이미지·PDF로 채점 및 토큰·비용 기록을 확인합니다. 운영 계정의 OpenAI 데이터 처리 조건을 개인정보 안내에 반영한 뒤 운영의 관리자 중지를 해제합니다. v2의 보수적인 사전 예약액은 요청당 최대 네 호출분이므로 관리자 예산도 함께 확인합니다. [OpenAI API 데이터 처리](https://developers.openai.com/api/docs/guides/your-data)
+
+Azure로 복구하려면 먼저 **AI 긴급 중지**를 적용합니다. 운영 `vars`에서 `AI_GRADING_PROVIDER=azure-openai`로 바꾸고 기존 Azure URL·배포 이름·단가 설정으로 다시 배포합니다. 관리자 화면에서 Azure 배포 이름을 확인하고 중지를 해제합니다. 기존 토큰·비용 장부는 이어서 사용합니다.
+
+## Azure Worker 설정
 
 | 설정 | 값 |
 | --- | --- |
@@ -18,7 +43,7 @@ Q.E.D.는 Cloudflare Worker에서 Azure OpenAI Responses API를 호출합니다.
 
 기본 단가는 GPT-5-mini Global Standard 기준입니다. Azure 포털에서 실제 배포 유형과 단가를 확인하고 차이가 있으면 위 변수를 맞춥니다. 키는 GitHub, `wrangler.json`, 브라우저 빌드 변수, 명령 인수에 넣지 않습니다. 로컬에서 직접 연결이 필요한 경우 Git이 무시하는 `mathgrade-studio/.dev.vars`를 사용합니다. [Azure 단가](https://azure.microsoft.com/pricing/details/azure-openai/) · [Cloudflare Secret](https://developers.cloudflare.com/workers/configuration/secrets/)
 
-## 배포와 활성화
+## Azure 배포와 활성화
 
 1. `mathgrade-studio/`에서 아래 명령을 실행합니다. D1과 R2를 처음 준비하는 경우 [Cloudflare 배포 안내](CLOUDFLARE_DEPLOYMENT.md)를 먼저 따릅니다. Git 자동 배포를 사용해도 운영 D1에는 `0012_ai_grading.sql`과 이후 대기 중인 채점 마이그레이션을 먼저 적용합니다.
 
@@ -37,10 +62,10 @@ Q.E.D.는 Cloudflare Worker에서 Azure OpenAI Responses API를 호출합니다.
 
 - 문제와 답안은 텍스트, JPG·PNG·WEBP, PDF로 제출할 수 있습니다. 텍스트는 문제와 답안 각각 20,000자까지 입력할 수 있습니다. AI 호출은 문제·답안·참고 자료를 합쳐 최대 24개와 50MB(50,000,000바이트)를 지원합니다. 두 역할로 참조하는 같은 파일은 한 번만 전송합니다. 등록된 문항·배점과 채점기준을 사용하며, 기준이 없으면 일반 평가로 표시합니다.
 - 학생과 요청자 각각의 일일 횟수를 한국 시간 자정에 갱신합니다. 선생님이 대신 요청하면 두 계정의 한도에 반영합니다. 호출 실패도 일일 요청 횟수에 포함합니다. 기존 유료 이용권과 전화번호 무료 체험은 검증된 결과가 저장될 때 차감합니다. 반의 공개 방식과 선생님 검토는 기존 흐름을 따릅니다. 수정 자료의 재첨삭은 기존 정책대로 보류됩니다.
-- 요청 종료까지 45초로 제한하고 자동 재시도는 하지 않습니다. Azure의 429 응답에 재시도 시간이 있으면 `Retry-After`로 전달합니다. 요청이 실패하거나 중단되어 토큰 사용량을 알 수 없는 경우, 이미 전송한 요청은 상한 비용을 예약액으로 유지합니다. 명시적으로 거절된 429의 비용은 0으로 처리합니다.
-- D1은 현재 사용액과 동시 요청의 예약액을 합산해 새 호출을 허용합니다. 비용은 Azure 응답의 입력·캐시 입력·출력 토큰과 설정 단가로 산출한 추정치입니다. Azure 청구액과 리소스의 다른 사용량은 Azure에서 확인합니다. 재배포나 한국 시간 자정은 누적 장부를 초기화하지 않습니다.
-- **AI 긴급 중지**는 새 요청의 승인을 즉시 차단합니다. 이미 승인되어 진행 중인 API 호출은 완료되고 과금될 수 있습니다. 중지 후 다시 열려면 최신 설정에서 `AI 첨삭 중지`를 해제해 저장합니다.
-- 다른 모델은 배포 이름과 입력 한도, 단가를 함께 변경합니다. 새 공급자는 `lib/server/ai-provider.ts`의 `GradingProvider`에 연결해 결과·사용량을 같은 형식으로 반환합니다. 현재 구현의 모델 전환 범위는 이미지와 PDF 입력, Structured Outputs, 설정한 추론 옵션을 지원하는 Responses 배포입니다. [Azure Responses API](https://learn.microsoft.com/azure/foundry/openai/how-to/responses)
+- 호출당 타임아웃은 45초입니다. 429 응답에 재시도 시간이 있으면 `Retry-After`로 전달합니다. 명시적으로 거절된 429의 비용은 0으로 처리합니다. 다른 실패에서 토큰 사용량을 확인할 수 없으면 예약액을 유지합니다. 다음 요청은 운영자 또는 사용자가 시작합니다.
+- D1은 현재 사용액과 동시 요청의 예약액을 합산해 새 호출을 허용합니다. 비용은 공급자 응답의 토큰과 적용 단가로 계산한 추정치입니다. 실제 청구액은 공급자의 청구 화면에서 확인합니다. 재배포나 한국 시간 자정은 누적 장부를 초기화하지 않습니다.
+- **AI 긴급 중지**는 새 요청, 이후 모델 호출과 첨삭 결과 저장을 차단합니다. 이미 공급자에 전송한 호출에는 비용이 발생할 수 있습니다. 중지 후 다시 열려면 최신 설정에서 `AI 첨삭 중지`를 해제해 저장합니다.
+- 지원 모델은 이미지와 PDF 입력, Structured Outputs, 설정한 추론 옵션을 지원하는 Responses 모델입니다. 다른 Azure 모델을 사용하려면 배포 이름, 입력 한도 및 단가를 함께 변경합니다. [Azure Responses API](https://learn.microsoft.com/azure/foundry/openai/how-to/responses)
 
 ## 고도화 채점과 문제은행
 
@@ -68,7 +93,7 @@ Q.E.D.는 Cloudflare Worker에서 Azure OpenAI Responses API를 호출합니다.
 
 ### 비용과 평가
 
-| 경로 | 모델 호출 | 코드 기본 단가 기준 사전 예약액 |
+| 경로 | 모델 호출 | Azure 기본 단가 기준 사전 예약액 |
 | --- | --- | --- |
 | 검증된 원문과 일치하는 텍스트 | 채점·검증 최대 2회 | $0.253152 |
 | 검증된 원본과 해시가 일치하는 단일 PDF | 채점·검증 최대 2회 | $0.337536 |

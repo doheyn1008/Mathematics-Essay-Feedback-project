@@ -5,6 +5,8 @@ declare namespace Cloudflare {
     AZURE_OPENAI_API_KEY?: string;
     AZURE_OPENAI_BASE_URL?: string;
     AZURE_OPENAI_DEPLOYMENT?: string;
+    OPENAI_API_KEY?: string;
+    OPENAI_MODEL?: string;
     AI_GRADING_PROVIDER?: string;
     AI_GRADING_V2?: string;
     AI_LEARNING_DATA_ENABLED?: string;

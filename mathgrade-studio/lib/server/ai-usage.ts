@@ -1,9 +1,9 @@
-import type { AiAdminState } from "../admin-types";
+import type { AiAdminState, AiProviderStatus } from "../admin-types";
 import type { ExamSubmission } from "../product-types";
 import type { AiUsage, GradingProvider } from "./ai-provider";
 import { finiteNumber, HttpError, seoulDay } from "./validation";
 
-type Policy = Omit<AiAdminState, "configured" | "day" | "today" | "total">;
+type Policy = Omit<AiAdminState, keyof AiProviderStatus | "day" | "today" | "total">;
 const microusd = 1_000_000;
 const policyColumns = `paused, user_daily_limit AS userDailyLimit, global_daily_limit AS globalDailyLimit,
   daily_budget_microusd / 1000000.0 AS dailyBudgetUsd, total_budget_microusd / 1000000.0 AS totalBudgetUsd, revision`;
@@ -14,7 +14,7 @@ export async function aiPolicy(db: D1Database): Promise<Policy> {
   return { ...row, paused: Boolean(row.paused) };
 }
 
-export async function aiAdminState(db: D1Database, configured: boolean): Promise<AiAdminState> {
+export async function aiAdminState(db: D1Database, provider: AiProviderStatus): Promise<AiAdminState> {
   const day = seoulDay();
   const totals = `COUNT(*) AS attempts,
     COUNT(CASE WHEN outcome = 'completed' THEN 1 END) AS completed,
@@ -28,7 +28,7 @@ export async function aiAdminState(db: D1Database, configured: boolean): Promise
     UNION ALL SELECT 'total' AS period, ${totals}`).bind(day)
     .all<AiAdminState["today"] & { period: "today" | "total" }>()]);
   const [{ period: _today, ...today }, { period: _total, ...total }] = usage.results;
-  return { ...policy, configured, day, today, total };
+  return { ...policy, ...provider, day, today, total };
 }
 
 export async function updateAiPolicy(db: D1Database, actor: string, body: Record<string, unknown>): Promise<Policy> {
@@ -110,10 +110,10 @@ export async function reserveAiAttempt(db: D1Database, item: ExamSubmission, act
   throw new HttpError(409, "요청 상태가 바뀌었습니다. 최신 기록을 확인하세요.", code ?? "REVISION_CONFLICT");
 }
 
-export function finishAiAttemptWrite(db: D1Database, id: string, provider: GradingProvider, outcome: string, usage: AiUsage | null, rejected = false, usageId: string | null = null, usageComplete = true) {
+export function finishAiAttemptWrite(db: D1Database, id: string, provider: GradingProvider, outcome: string, usage: AiUsage | null, rejected = false, usageId: string | null = null, usageComplete = true, stages?: readonly AiUsage[]) {
   return db.prepare(`UPDATE product_ai_attempts SET outcome = ?, finished_at = ?, input_tokens = ?, cached_input_tokens = ?,
     output_tokens = ?, estimated_cost_microusd = ? WHERE id = ? AND outcome IS NULL
     AND (? IS NULL OR EXISTS (SELECT 1 FROM product_usage WHERE id = ?))`).bind(outcome, new Date().toISOString(),
     usage?.input_tokens ?? null, usage ? usage.input_tokens_details?.cached_tokens ?? 0 : null, usage?.output_tokens ?? null,
-    usageComplete && usage ? provider.estimateCost(usage) : usageComplete && rejected ? 0 : null, id, usageId, usageId);
+    usageComplete && usage ? provider.estimateCost(usage, stages) : usageComplete && rejected ? 0 : null, id, usageId, usageId);
 }

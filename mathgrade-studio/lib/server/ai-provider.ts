@@ -1,8 +1,11 @@
 import { env } from "cloudflare:workers";
 import { z } from "zod";
+import type { AiProviderName, AiProviderStatus } from "../admin-types";
 import { HttpError } from "./validation";
 
-const defaultEndpoint = "https://qed-it-kr-ai.openai.azure.com/openai/v1/";
+const defaultAzureEndpoint = "https://qed-it-kr-ai.openai.azure.com/openai/v1/";
+const openAiEndpoint = new URL("https://api.openai.com/v1/responses");
+const defaultOpenAiModel = "gpt-5.4-mini";
 export const maxOutputTokens = 8192;
 const timeoutMs = 45_000;
 
@@ -10,19 +13,27 @@ const tokens = z.number().int().nonnegative().safe();
 const usageSchema = z.object({
   input_tokens: tokens,
   output_tokens: tokens,
-  input_tokens_details: z.object({ cached_tokens: tokens }).nullish(),
-}).refine(usage => (usage.input_tokens_details?.cached_tokens ?? 0) <= usage.input_tokens);
+  input_tokens_details: z.object({ cached_tokens: tokens, cache_write_tokens: tokens.optional() }).nullish(),
+}).refine(usage => (usage.input_tokens_details?.cached_tokens ?? 0) + (usage.input_tokens_details?.cache_write_tokens ?? 0) <= usage.input_tokens);
 export type AiUsage = z.infer<typeof usageSchema>;
 export type AiAttachment = { type: string; size: number; description: string; role?: string; open(): Promise<ReadableStream<Uint8Array>> };
 export type AiGradeInput = { text: string; attachments: AiAttachment[] };
 export type AiFormat<T> = { name: string; instructions: string; schema: object; parse(value: unknown): T };
 type Rates = { input: number; cached: number; output: number };
+type Pricing = Rates & { inputLimit: number; cacheWrite?: number; longContext?: number };
+// Published context windows are conservative upper bounds for the input reservation.
+const openAiModels = new Map<string, Pricing>([
+  ["gpt-5.4-mini", { inputLimit: 400_000, input: 0.75, cached: 0.075, output: 4.5 }],
+  ["gpt-6-luna", { inputLimit: 1_050_000, input: 0.1, cached: 0.01, cacheWrite: 0.125, output: 0.5, longContext: 272_000 }],
+]);
+
+type ResponsesTarget = { name: AiProviderName; deployment: string; endpoint: URL; headers: HeadersInit };
 
 export interface GradingProvider {
-  name: string;
+  name: AiProviderName;
   deployment: string;
   reserveCost: number;
-  estimateCost(usage: AiUsage): number;
+  estimateCost(usage: AiUsage, stages?: readonly AiUsage[]): number;
   grade(input: AiGradeInput): Promise<{ result: unknown; usage: AiUsage | null }>;
   structured<T>(input: AiGradeInput, format: AiFormat<T>): Promise<{ result: T; usage: AiUsage | null }>;
 }
@@ -111,8 +122,9 @@ async function* base64Chunks(file: AiAttachment, encoder: TextEncoder, upload: U
   }
 }
 
-function azureRequestBody(deployment: string, input: AiGradeInput, signal: AbortSignal, format: AiFormat<unknown>): string | ReadableStream<Uint8Array> {
-  const options = { model: deployment, store: false, max_output_tokens: maxOutputTokens, reasoning: { effort: "low" },
+function responsesBody(target: ResponsesTarget, input: AiGradeInput, signal: AbortSignal, format: AiFormat<unknown>): string | ReadableStream<Uint8Array> {
+  const options = { model: target.deployment, store: false, max_output_tokens: maxOutputTokens, reasoning: { effort: "low" },
+    ...(target.name === "openai" ? { service_tier: "default", truncation: "disabled" } : {}),
     instructions: format.instructions, text: { format: { type: "json_schema", name: format.name, strict: true, schema: format.schema } } };
   const text = { type: "input_text", text: input.text };
   if (!input.attachments.length) return JSON.stringify({ ...options, input: [{ role: "user", content: [text] }] });
@@ -160,14 +172,14 @@ function azureRequestBody(deployment: string, input: AiGradeInput, signal: Abort
   return fixed.readable;
 }
 
-async function azureGrade<T>(endpoint: URL, key: string, deployment: string, input: AiGradeInput, format: AiFormat<T>, fetcher: typeof fetch, deadline: number) {
+async function requestGrade<T>(target: ResponsesTarget, input: AiGradeInput, format: AiFormat<T>, fetcher: typeof fetch, deadline: number) {
   const signal = AbortSignal.timeout(deadline);
   let body: unknown;
   try {
-    const response = await fetcher(endpoint, {
+    const response = await fetcher(target.endpoint, {
       // Workers accepts manual redirects. The non-2xx check below rejects them without forwarding the key.
-      method: "POST", headers: { "api-key": key, "content-type": "application/json" }, signal, redirect: "manual",
-      body: azureRequestBody(deployment, input, signal, format),
+      method: "POST", headers: target.headers, signal, redirect: "manual",
+      body: responsesBody(target, input, signal, format),
     });
     if (response.status === 429) throw new AiProviderError(429, "AI 요청이 일시적으로 많습니다. 잠시 뒤 다시 시도하세요.", "AI_RATE_LIMITED", null, true, retryAfterSeconds(response.headers));
     if (!response.ok) throw new AiProviderError(502, "AI 채점 서비스가 요청을 처리하지 못했습니다.", "AI_PROVIDER_FAILURE");
@@ -193,27 +205,65 @@ async function azureGrade<T>(endpoint: URL, key: string, deployment: string, inp
   catch { throw new AiProviderError(502, "AI 채점 응답 형식이 올바르지 않습니다.", "AI_INVALID_RESPONSE", measured); }
 }
 
-function cost(usage: AiUsage, rates: Rates): number {
+function cost(usage: AiUsage, pricing: Pricing): number {
   const cached = usage.input_tokens_details?.cached_tokens ?? 0;
-  return Math.ceil((usage.input_tokens - cached) * rates.input + cached * rates.cached + usage.output_tokens * rates.output);
+  const written = usage.input_tokens_details?.cache_write_tokens ?? 0;
+  const long = pricing.longContext !== undefined && usage.input_tokens > pricing.longContext;
+  const input = (usage.input_tokens - cached - written) * pricing.input + cached * pricing.cached + written * (pricing.cacheWrite ?? pricing.input);
+  return input * (long ? 2 : 1) + usage.output_tokens * pricing.output * (long ? 1.5 : 1);
+}
+
+function selection(): Omit<AiProviderStatus, "configured"> {
+  const provider = (env.AI_GRADING_PROVIDER ?? "azure-openai").trim();
+  if (provider === "openai") {
+    const model = (env.OPENAI_MODEL ?? defaultOpenAiModel).trim();
+    return { provider, model: openAiModels.has(model) ? model : null };
+  }
+  if (provider === "azure-openai") {
+    const model = (env.AZURE_OPENAI_DEPLOYMENT ?? "qed-mini").trim();
+    const valid = /^[\w.-]{1,128}$/.test(model) && model !== env.AZURE_OPENAI_API_KEY?.trim() && model !== env.OPENAI_API_KEY?.trim();
+    return { provider, model: valid ? model : null };
+  }
+  return { provider: null, model: null };
+}
+
+export function gradingProviderStatus(): AiProviderStatus {
+  return { ...selection(), configured: Boolean(gradingProvider()) };
+}
+
+function configureResponses(target: ResponsesTarget, pricing: Pricing, fetcher: typeof fetch, deadline: number): GradingProvider {
+  const inputLimit = pricing.inputLimit;
+  const worstUsage = { input_tokens: inputLimit, output_tokens: maxOutputTokens,
+    input_tokens_details: { cached_tokens: 0, cache_write_tokens: pricing.cacheWrite ? inputLimit : 0 } };
+  return { name: target.name, deployment: target.deployment, reserveCost: Math.ceil(cost(worstUsage, pricing)),
+    estimateCost: (usage, stages) => Math.ceil(pricing.longContext && stages
+      ? stages.reduce((total, stage) => total + cost(stage, pricing), 0) : cost(usage, pricing)),
+    grade: input => requestGrade(target, input, gradeFormat, fetcher, deadline),
+    structured: (input, format) => requestGrade(target, input, format, fetcher, deadline) };
 }
 
 export function gradingProvider(fetcher: typeof fetch = fetch, deadline = timeoutMs): GradingProvider | null {
-  const name = env.AI_GRADING_PROVIDER ?? "azure-openai";
+  const { provider: name, model: deployment } = selection();
+  if (!deployment) return null;
+  const json = { "content-type": "application/json" };
+  if (name === "openai") {
+    const key = env.OPENAI_API_KEY?.trim();
+    const pricing = openAiModels.get(deployment);
+    return key && pricing ? configureResponses({ name, deployment, endpoint: openAiEndpoint,
+      headers: { ...json, authorization: `Bearer ${key}` } }, pricing, fetcher, deadline) : null;
+  }
   const key = env.AZURE_OPENAI_API_KEY?.trim();
   if (name !== "azure-openai" || !key) return null;
-  const deployment = (env.AZURE_OPENAI_DEPLOYMENT ?? "qed-mini").trim();
-  const maxInputTokens = Number(env.AI_INPUT_TOKEN_LIMIT ?? 272000);
-  const rates = { input: Number(env.AI_INPUT_USD_PER_MILLION ?? 0.25), cached: Number(env.AI_CACHED_INPUT_USD_PER_MILLION ?? 0.025), output: Number(env.AI_OUTPUT_USD_PER_MILLION ?? 2) };
+  const pricing = { inputLimit: Number(env.AI_INPUT_TOKEN_LIMIT ?? 272_000), input: Number(env.AI_INPUT_USD_PER_MILLION ?? 0.25),
+    cached: Number(env.AI_CACHED_INPUT_USD_PER_MILLION ?? 0.025), output: Number(env.AI_OUTPUT_USD_PER_MILLION ?? 2) };
   try {
-    const endpoint = new URL(env.AZURE_OPENAI_BASE_URL ?? defaultEndpoint);
+    const endpoint = new URL(env.AZURE_OPENAI_BASE_URL ?? defaultAzureEndpoint);
     if (endpoint.protocol !== "https:" || !/^[a-z0-9-]+\.openai\.azure\.com$/.test(endpoint.hostname)
       || !/^\/openai\/v1\/?$/.test(endpoint.pathname) || endpoint.username || endpoint.password || endpoint.port || endpoint.search || endpoint.hash
-      || !/^[\w.-]{1,128}$/.test(deployment) || !Number.isInteger(maxInputTokens) || maxInputTokens < 1 || maxInputTokens > 2_000_000
-      || Object.values(rates).some(rate => !Number.isFinite(rate) || rate <= 0 || rate > 1000) || rates.cached > rates.input) return null;
+      || !Number.isInteger(pricing.inputLimit) || pricing.inputLimit < 1 || pricing.inputLimit > 2_000_000
+      || [pricing.input, pricing.cached, pricing.output].some(rate => !Number.isFinite(rate) || rate <= 0 || rate > 1000)
+      || pricing.cached > pricing.input) return null;
     endpoint.pathname = "/openai/v1/responses";
-    return { name, deployment, reserveCost: cost({ input_tokens: maxInputTokens, output_tokens: maxOutputTokens }, rates),
-      estimateCost: usage => cost(usage, rates), grade: input => azureGrade(endpoint, key, deployment, input, gradeFormat, fetcher, deadline),
-      structured: (input, format) => azureGrade(endpoint, key, deployment, input, format, fetcher, deadline) };
+    return configureResponses({ name, deployment, endpoint, headers: { ...json, "api-key": key } }, pricing, fetcher, deadline);
   } catch { return null; }
 }

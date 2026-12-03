@@ -41,8 +41,14 @@ export type AdminCustomerDetail = {
 };
 type AiTotals = { attempts: number; completed: number; inputTokens: number; cachedInputTokens: number; outputTokens: number; estimatedUsd: number; reservedUsd: number };
 
-export type AiAdminState = {
+export type AiProviderName = "azure-openai" | "openai";
+export type AiProviderStatus = {
   configured: boolean;
+  provider: AiProviderName | null;
+  model: string | null;
+};
+
+export type AiAdminState = AiProviderStatus & {
   paused: boolean;
   userDailyLimit: number;
   globalDailyLimit: number;
