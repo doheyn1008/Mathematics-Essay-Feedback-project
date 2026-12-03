@@ -6,7 +6,10 @@
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
   "vars": {
+    "ADMIN_SITE_ORIGIN": "https://qed.it.kr",
+    "AI_GRADING_PROVIDER": "openai",
     "DEPLOYMENT_TARGET": "cloudflare",
+    "OPENAI_MODEL": "gpt-6-luna",
     "PRODUCT_HOST_LOGIN": "false"
   },
   "d1_databases": [{
