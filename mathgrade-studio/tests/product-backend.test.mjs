@@ -321,6 +321,38 @@ test('official problem bank retrieves an exact rubric, keeps altered constants i
   assert.equal(f.sqlite.prepare('SELECT COUNT(*) AS total FROM product_problem_fts').get().total, 0);
 });
 
+test('v2 stores full credit at the exact official maximum on either side of a rounding boundary', async t => {
+  const f = fixture(t);
+  await f.register('student', 'personal', true);
+  turnOnGradingV2(f);
+  runtime.ADMIN_SITE_ORIGIN = 'https://example.test';
+  runtime.ADMIN_OWNER_EMAIL = 'owner@example.test';
+  const items = [1.00006, 1.00004].map((maxScore, index) => ({
+    ...syntheticRubric, itemId: `q${index + 1}`, label: `${index + 1}번`, maxScore,
+    criteria: [
+      { ...syntheticRubric.criteria[0], points: 0.625 },
+      { ...syntheticRubric.criteria[1], points: maxScore - 0.625 },
+    ],
+  }));
+  const registered = await f.call('/api/admin/problem-bank', 'owner', {
+    title: '정밀 배점 합성 문제', examType: 'olympiad', problemText: syntheticProblem, items,
+    sourceUrl: 'https://example.test/precision.pdf', sourceVersion: 'synthetic-v1', rightsEvidence: '합성 테스트 데이터',
+    confirmOfficial: true, confirmAiRights: true,
+  }, { email: runtime.ADMIN_OWNER_EMAIL });
+  assert.equal(registered.status, 201, JSON.stringify(registered.value));
+  gradedStages(t, { transform(form, value) {
+    if (form === 'qed_criterion_assessment') return { ...value, items: items.map(item => ({ ...value.items[0], itemId: item.itemId,
+      awards: item.criteria.map(({ id, points }) => ({ criterionId: id, score: points, evidence: '기준을 충족함', error: 'none' })),
+    })) };
+    return value;
+  } });
+  const submission = await personalAnswer(f, 'precise-official-scores', '두 문항의 해답과 증명');
+  const saved = (await f.ok(`submissions/${submission.id}/analyze`, 'student', { revision: 1 })).submission.latestVersion.result;
+  assert.equal(saved.grading.rubricSource, 'official');
+  assert.deepEqual(saved.items.map(({ maxScore, score }) => [maxScore, score]), [[1.00006, 1.00006], [1.00004, 1.00004]]);
+  assert.equal(saved.total, saved.maximum);
+});
+
 test('mixed scans are transcribed before independent solving and verification issues keep class feedback private', async t => {
   const f = fixture(t);
   await f.register('teacher', 'teacher', true);

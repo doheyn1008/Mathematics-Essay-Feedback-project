@@ -63,8 +63,11 @@ export async function gradeWithRubric(db: D1Database, provider: GradingProvider,
       if (!award || award.score > criterion.points || (award.error === "missing" && award.score > 0)) throw badResult();
       return { ...award, title: criterion.title, description: criterion.description, maximum: criterion.points };
     });
+    const maxScore = entry.maxScore ?? 10;
+    const fullCredit = criteriaAwards.every(award => award.score === award.maximum);
+    const score = fullCredit ? maxScore : Math.min(maxScore, roundScore(criteriaAwards.reduce((sum, award) => sum + award.score, 0)));
     const evidence = criteriaAwards.map(award => `${award.title} (${award.score}/${award.maximum}): ${award.evidence}`).join("\n");
-    return { itemId: entry.itemId, label: entry.label, maxScore: entry.maxScore ?? 10, score: roundScore(criteriaAwards.reduce((sum, award) => sum + award.score, 0)),
+    return { itemId: entry.itemId, label: entry.label, maxScore, score,
       evidence: evidence.length > 6000 ? `${evidence.slice(0, 5999)}…` : evidence, feedback: evaluated.feedback.trim() || "기준별 평가 근거를 확인하세요.",
       solution: [entry.solution, ...entry.alternatives.map(solution => `대안 풀이: ${solution}`)].join("\n\n"), uncertainty: evaluated.uncertainty, criteriaAwards };
   });
