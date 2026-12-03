@@ -1,3 +1,7 @@
+import { learningConsent } from "./learning-data";
+import { isExamType, type ExamType } from "../exam-type";
+import { gradeWithRubric, gradingV2Calls } from "./grading-workflow";
+import { inspectGradingMaterials } from "./grading-materials";
 import { isExamDifficulty, type ExamDifficulty } from "../exam-difficulty";
 import { phoneTrial, requirePhoneTrial } from "./product-phone";
 import { handleManagement, managedClass, requireActiveClass, requireCurrentStudent } from "./product-management";
@@ -186,6 +190,13 @@ function parseExamDifficulty(value: unknown, previous?: ExamDifficulty): ExamDif
   if (!isExamDifficulty(value)) throw new HttpError(400, "시험 난이도를 확인하세요.", "INVALID_EXAM_DIFFICULTY");
   return value;
 }
+function parseExamType(value: unknown, previous?: ExamType): ExamType | undefined {
+  if (value === undefined) return previous;
+  if (value === "" || value === null) return undefined;
+  if (!isExamType(value)) throw new HttpError(400, "시험 유형을 확인하세요.");
+  return value;
+}
+
 async function saveExam(request: Request, user: ProductUser): Promise<Response> {
   const db = productDatabase();
   const profile = await requireProfile(db, user.id, ["teacher", "personal"]);
@@ -217,7 +228,7 @@ async function saveExam(request: Request, user: ProductUser): Promise<Response> 
   if (retained.length + files.length > maximumFiles) throw new HttpError(400, "시험 자료는 최대 12개까지 등록할 수 있습니다.");
   if (retained.reduce((sum, file) => sum + file.size, 0) + files.reduce((sum, entry) => sum + entry.file.size, 0) > maximumTotal) throw new HttpError(413, "시험 자료의 전체 용량은 60MB 이하여야 합니다.");
   const classroom = classId ? await getClass(db, classId) : null;
-  const exam: Exam = { id, ownerId: user.id, classId, difficulty: parseExamDifficulty(body.difficulty, previous?.difficulty), title: requireText(body.title, "시험 이름", 200), sourceLabel: body.sourceLabel === undefined ? previous?.sourceLabel ?? "" : optionalText(body.sourceLabel, "문제 출처", 500), sourceUrl: body.sourceUrl === undefined ? previous?.sourceUrl ?? "" : sourceUrl(body.sourceUrl), items, files: [], releaseMode: releaseMode(body.releaseMode, classroom?.releaseMode ?? (profile.accountType === "personal" ? "ai_immediate" : "teacher_review")), revision: (previous?.revision ?? 0) + 1, createdAt: previous?.createdAt ?? now(), ...(previous?.originContributionId ? { originContributionId: previous.originContributionId } : {}) };
+  const exam: Exam = { id, ownerId: user.id, classId, difficulty: parseExamDifficulty(body.difficulty, previous?.difficulty), examType: parseExamType(body.examType, previous?.examType), title: requireText(body.title, "시험 이름", 200), sourceLabel: body.sourceLabel === undefined ? previous?.sourceLabel ?? "" : optionalText(body.sourceLabel, "문제 출처", 500), sourceUrl: body.sourceUrl === undefined ? previous?.sourceUrl ?? "" : sourceUrl(body.sourceUrl), items, files: [], releaseMode: releaseMode(body.releaseMode, classroom?.releaseMode ?? (profile.accountType === "personal" ? "ai_immediate" : "teacher_review")), revision: (previous?.revision ?? 0) + 1, createdAt: previous?.createdAt ?? now(), ...(previous?.originContributionId ? { originContributionId: previous.originContributionId } : {}) };
   if (problemText) exam.problemText = problemText;
   const stored = await storeFiles(files, user.id, id, null);
   exam.files = [...retained, ...stored.files].map((file, order) => ({ ...file, order }));
@@ -369,7 +380,7 @@ async function createSubmission(request: Request, user: ProductUser): Promise<Re
     } else {
       const problemText = optionalText(body.problemText, "문제 텍스트", analysisTextLimit);
       if (!problemText && !files.some(file => file.role === "problem" || file.role === "mixed")) throw new HttpError(400, "문제 텍스트를 입력하거나 문제 파일을 첨부하세요.");
-      exam = { id: makeId(), ownerId: user.id, classId: null, difficulty: parseExamDifficulty(body.difficulty), title: requireText(body.title, "시험 이름", 200), sourceLabel: optionalText(body.sourceLabel, "문제 출처", 500), sourceUrl: sourceUrl(body.sourceUrl), items: [], files: [], releaseMode: "ai_immediate", revision: 1, createdAt: timestamp };
+      exam = { id: makeId(), ownerId: user.id, classId: null, difficulty: parseExamDifficulty(body.difficulty), examType: parseExamType(body.examType), title: requireText(body.title, "시험 이름", 200), sourceLabel: optionalText(body.sourceLabel, "문제 출처", 500), sourceUrl: sourceUrl(body.sourceUrl), items: [], files: [], releaseMode: "ai_immediate", revision: 1, createdAt: timestamp };
       if (problemText) exam.problemText = problemText;
       createDirectExam = true;
     }
@@ -458,6 +469,10 @@ async function saveReview(id: string, body: Record<string, unknown>, user: Produ
   revision(body.revision, item.revision);
   if (typeof body.publish !== "boolean") throw new HttpError(400, "임시 저장 또는 확정 공개를 선택하세요.");
   const result = validateExamResult(body.result, item, body.publish);
+  const grading = item.latestVersion?.result.grading;
+  if (grading && (item.latestVersion?.materialVersion ?? 1) === (item.materialVersion ?? 1)) {
+    result.grading = { ...grading, verification: body.publish ? "teacher_reviewed" : grading.verification };
+  }
   const profile = await requireProfile(db, user.id, ["teacher"]);
   const timestamp = now();
   const version: FeedbackVersion = { id: makeId(), submissionId: id, version: (item.latestVersion?.version ?? 0) + 1, authorId: user.id, authorName: profile.displayName, authorType: "teacher", materialVersion:item.materialVersion ?? 1, createdAt: timestamp, result, teacherReviewed: body.publish, published: body.publish };
@@ -489,7 +504,7 @@ async function analysisEligibility(db: D1Database, item: ExamSubmission) {
 
 /** Internal provider completion hook. Never exposed as an HTTP endpoint or callable by a browser. */
 export async function ingestAnalysisResult(db: D1Database, id: string, expectedRevision: number, rawResult: unknown,
-  attempt?: { id: string; provider: GradingProvider; usage: AiUsage | null }): Promise<ExamSubmission> {
+  attempt?: { id: string; provider: GradingProvider; usage: AiUsage | null; usageComplete?: boolean; advanced?: Awaited<ReturnType<typeof gradeWithRubric>> }): Promise<ExamSubmission> {
   const item = await fetchSubmission(db, id);
   revision(expectedRevision, item.revision);
   const { isTrial, payer, entitlement, ownerFunded } = await analysisEligibility(db, item);
@@ -500,7 +515,11 @@ export async function ingestAnalysisResult(db: D1Database, id: string, expectedR
     throw new AiProviderError(502, "AI 채점 결과의 문항 또는 배점을 확인할 수 없습니다.", "AI_INVALID_RESPONSE", attempt.usage);
   }
   const timestamp = now();
-  const published = item.releaseMode === "ai_immediate";
+  if (attempt?.advanced) {
+    result.grading = attempt.advanced.result.grading;
+    result.items.forEach((entry, index) => { entry.criteriaAwards = attempt.advanced?.result.items[index].criteriaAwards; });
+  }
+  const published = item.releaseMode === "ai_immediate" && (result.grading?.verification !== "needs_review" || !item.classId);
   const version: FeedbackVersion = { id: makeId(), submissionId: id, version: (item.latestVersion?.version ?? 0) + 1, authorId: "ai", authorName: "AI 첨삭", authorType: "ai", materialVersion:item.materialVersion ?? 1, createdAt: timestamp, result, teacherReviewed: false, published };
   const updated: ExamSubmission = { ...item, latestVersion: version, processing: "completed", visibility: published ? "visible" : item.visibility, reviewStatus: "unreviewed", revision: item.revision + 1, updatedAt: timestamp };
   const usageId = makeId();
@@ -508,11 +527,15 @@ export async function ingestAnalysisResult(db: D1Database, id: string, expectedR
   const reward = usageRewardPolicy();
   const rewardWrites: D1PreparedStatement[] = [];
   if (!ownerFunded && item.exam.originContributionId && reward.amount !== null && entitlement?.plan === "personal_premium") rewardWrites.push(db.prepare("INSERT OR IGNORE INTO product_point_events (id,user_id,contribution_id,learner_id,kind,amount,policy_version,created_at) SELECT ?,c.contributor_id,c.id,?,'usage_reward',?,?,? FROM product_contributions c WHERE c.id = ? AND c.status = 'published' AND c.contributor_id != ? AND EXISTS (SELECT 1 FROM product_usage WHERE id = ?)").bind(makeId(),item.studentId,reward.amount,reward.version,timestamp,item.exam.originContributionId,item.studentId,usageId));
+  const policyGate = attempt?.advanced ? ` AND EXISTS (SELECT 1 FROM product_ai_attempts a JOIN product_ai_policy p ON p.id=1
+    WHERE a.id = ? AND a.outcome IS NULL AND a.lease_until > ? AND p.paused = 0)
+    AND (? IS NULL OR EXISTS (SELECT 1 FROM product_problem_bank WHERE id=? AND status='verified' AND (rights_until IS NULL OR rights_until>?)))` : "";
+  const policyArgs = attempt?.advanced ? [attempt.id, timestamp, attempt.advanced.officialId ?? null, attempt.advanced.officialId ?? null, timestamp] : [];
   const update = isTrial
-    ? db.prepare("UPDATE product_submissions SET data = ?, revision = ? WHERE id = ? AND revision = ? AND EXISTS (SELECT 1 FROM product_phone_trials WHERE user_id = ? AND used_submission_id IS NULL)").bind(JSON.stringify(updated),updated.revision,id,item.revision,payer)
+    ? db.prepare("UPDATE product_submissions SET data = ?, revision = ? WHERE id = ? AND revision = ? AND EXISTS (SELECT 1 FROM product_phone_trials WHERE user_id = ? AND used_submission_id IS NULL)" + policyGate).bind(JSON.stringify(updated),updated.revision,id,item.revision,payer,...policyArgs)
     : ownerFunded
-    ? db.prepare("UPDATE product_submissions SET data=?,revision=? WHERE id=? AND revision=? AND NOT EXISTS (SELECT 1 FROM product_closed_accounts WHERE user_id=?) AND (? IS NULL OR EXISTS (SELECT 1 FROM product_classes WHERE id=? AND json_extract(data,'$.billingTeacherId')=?))").bind(JSON.stringify(updated),updated.revision,id,item.revision,payer,item.classId,item.classId,payer)
-    : db.prepare("UPDATE product_submissions SET data = ?, revision = ? WHERE id = ? AND revision = ? AND EXISTS (SELECT 1 FROM product_entitlements WHERE user_id = ? AND status = 'active' AND analysis_limit IS NOT NULL AND used < analysis_limit AND (expires_at IS NULL OR expires_at > ?)) AND (? IS NULL OR EXISTS (SELECT 1 FROM product_classes WHERE id = ? AND json_extract(data, '$.billingTeacherId') = ?))").bind(JSON.stringify(updated), updated.revision, id, item.revision, payer, timestamp, item.classId, item.classId, payer);
+    ? db.prepare("UPDATE product_submissions SET data=?,revision=? WHERE id=? AND revision=? AND NOT EXISTS (SELECT 1 FROM product_closed_accounts WHERE user_id=?) AND (? IS NULL OR EXISTS (SELECT 1 FROM product_classes WHERE id=? AND json_extract(data,'$.billingTeacherId')=?))" + policyGate).bind(JSON.stringify(updated),updated.revision,id,item.revision,payer,item.classId,item.classId,payer,...policyArgs)
+    : db.prepare("UPDATE product_submissions SET data = ?, revision = ? WHERE id = ? AND revision = ? AND EXISTS (SELECT 1 FROM product_entitlements WHERE user_id = ? AND status = 'active' AND analysis_limit IS NOT NULL AND used < analysis_limit AND (expires_at IS NULL OR expires_at > ?)) AND (? IS NULL OR EXISTS (SELECT 1 FROM product_classes WHERE id = ? AND json_extract(data, '$.billingTeacherId') = ?))" + policyGate).bind(JSON.stringify(updated), updated.revision, id, item.revision, payer, timestamp, item.classId, item.classId, payer, ...policyArgs);
   const debit = isTrial
     ? db.prepare("UPDATE product_phone_trials SET used_submission_id = ?, consumed_at = ? WHERE user_id = ? AND used_submission_id IS NULL AND EXISTS (SELECT 1 FROM product_usage WHERE id = ?)").bind(id,timestamp,payer,usageId)
     : db.prepare("UPDATE product_entitlements SET used = used + 1 WHERE user_id = ? AND EXISTS (SELECT 1 FROM product_usage WHERE id = ?)").bind(payer,usageId);
@@ -521,10 +544,10 @@ export async function ingestAnalysisResult(db: D1Database, id: string, expectedR
     db.prepare("INSERT INTO product_versions (id, submission_id, version, published, data, created_at) SELECT ?, ?, ?, ?, ?, ? FROM product_submissions WHERE id = ? AND revision = ? AND json_extract(data, '$.latestVersion.id') = ?").bind(version.id, id, version.version, published ? 1 : 0, JSON.stringify(version), timestamp, id, updated.revision, version.id),
     db.prepare("INSERT INTO product_usage (id, user_id, submission_id, created_at) SELECT ?, ?, ?, ? FROM product_versions WHERE id = ?").bind(usageId, payer, id, timestamp, version.id),
     ...(!ownerFunded ? [debit] : []),
-    ...(attempt ? [finishAiAttemptWrite(db, attempt.id, attempt.provider, "completed", attempt.usage, false, usageId)] : []),
+    ...(attempt ? [finishAiAttemptWrite(db, attempt.id, attempt.provider, "completed", attempt.usage, false, usageId, attempt.usageComplete)] : []),
     ...notices, ...rewardWrites,
   ]);
-  if (!writes[0].meta.changes) throw new HttpError(409, "기록 또는 이용권이 변경되었습니다.", "REVISION_CONFLICT");
+  if (!writes[0].meta.changes) throw new HttpError(409, "기록, 이용권 또는 AI 정책이 변경되었습니다.", "REVISION_CONFLICT");
   return updated;
 }
 async function requireAnalysisAccess(db: D1Database, item: ExamSubmission, userId: string) {
@@ -553,17 +576,39 @@ async function analyze(id: string, body: Record<string, unknown>, user: ProductU
   if (!provider) throw new HttpError(503, "AI 연결을 준비 중입니다. 제출은 저장되었고 첨삭 횟수는 차감되지 않았습니다.", "AI_NOT_CONFIGURED");
   if ((await aiPolicy(db)).paused) throw aiPaused();
   const input = await providerInput(db, env.BUCKET, item);
-  const attempt = await reserveAiAttempt(db, item, user.id, provider, funding.isTrial ? "trial" : funding.ownerFunded ? "owner" : "entitlement");
+  const advanced = env.AI_GRADING_V2 === "true";
+  const originalPdfSha256 = advanced ? await inspectGradingMaterials(input) : undefined;
+  const attempt = await reserveAiAttempt(db, item, user.id, provider, funding.isTrial ? "trial" : funding.ownerFunded ? "owner" : "entitlement",
+    advanced ? gradingV2Calls(input) : 1);
   let usage: AiUsage | null = null;
+  let usageComplete = true;
+  const meter = (next: AiUsage | null) => {
+    if (!next) { usageComplete = false; return; }
+    usage = { input_tokens: (usage?.input_tokens ?? 0) + next.input_tokens, output_tokens: (usage?.output_tokens ?? 0) + next.output_tokens,
+      input_tokens_details: { cached_tokens: (usage?.input_tokens_details?.cached_tokens ?? 0) + (next.input_tokens_details?.cached_tokens ?? 0) } };
+  };
+  const guard = async () => {
+    if ((await aiPolicy(db)).paused) throw aiPaused();
+    const current = await fetchSubmission(db, id);
+    revision(item.revision, current.revision);
+    await requireAnalysisAccess(db, current, user.id);
+  };
   let updated: ExamSubmission;
   try {
-    const response = await provider.grade(input);
-    usage = response.usage;
-    await requireAnalysisAccess(db, item, user.id);
-    updated = await ingestAnalysisResult(db, id, item.revision, response.result, { id: attempt, provider, usage });
+    if (advanced) {
+      const grading = await gradeWithRubric(db, provider, input, item, attempt, guard, meter, originalPdfSha256);
+      await guard();
+      updated = await ingestAnalysisResult(db, id, item.revision, grading.result, { id: attempt, provider, usage, usageComplete, advanced: grading });
+    } else {
+      const response = await provider.grade(input);
+      usage = response.usage;
+      await requireAnalysisAccess(db, item, user.id);
+      updated = await ingestAnalysisResult(db, id, item.revision, response.result, { id: attempt, provider, usage });
+    }
   } catch (error) {
     const providerError = error instanceof AiProviderError ? error : null;
-    await finishAiAttemptWrite(db, attempt, provider, error instanceof HttpError ? error.code : "OPERATION_FAILED", providerError?.usage ?? usage, providerError?.rejected).run();
+    await finishAiAttemptWrite(db, attempt, provider, error instanceof HttpError ? error.code : "OPERATION_FAILED",
+      advanced ? usage : providerError?.usage ?? usage, (advanced && usageComplete && !usage) || providerError?.rejected, null, usageComplete).run();
     throw error;
   }
   const finalAccess = await submissionAccess(db, updated, user.id);
@@ -664,10 +709,12 @@ async function legacyDetail(db: D1Database, id: string, user: ProductUser): Prom
 }
 async function workspaceState(request: Request): Promise<Response> {
   const user = await productIdentity(request);
-  const state: ProductState = { user, profile: null, entitlement: null, classes: [], members: [], exams: [], assignments: [], submissions: [], contributions: [], points: [], capabilities: { storageReady: Boolean(env.DB && env.BUCKET), aiConfigured: false, billingConfigured: false }, policy: { pricesConfigured: false, ...contributionPolicy() } };
+  const state: ProductState = { user, profile: null, entitlement: null, classes: [], members: [], exams: [], assignments: [], submissions: [], contributions: [], points: [], capabilities: { storageReady: Boolean(env.DB && env.BUCKET), aiConfigured: false, billingConfigured: false, aiLearningData: env.AI_LEARNING_DATA_ENABLED === "true" }, policy: { pricesConfigured: false, ...contributionPolicy() } };
   if (!user || !env.DB) return productJson(state);
   const db = productDatabase();
   [state.profile, state.entitlement] = await Promise.all([getProfile(db, user.id), getEntitlement(db, user.id)]);
+  if (!state.capabilities.aiLearningData) state.capabilities.aiLearningData = await db.prepare("SELECT 1 FROM product_learning_consents WHERE submission_id IN (SELECT id FROM product_submissions WHERE student_id=?) LIMIT 1")
+    .bind(user.id).first().then(Boolean, () => false);
   if (gradingProvider()) state.capabilities.aiConfigured = await aiPolicy(db).then(policy => !policy.paused, () => false);
   state.ownerAccess = await ownerAccess(db,user.id);
   const values = await db.batch([
@@ -729,6 +776,14 @@ export async function handleProductApi(request: Request, path = new URL(request.
     if (request.method === "GET" && path === "state") return await workspaceState(request);
     const user = await requireProductUser(request);
     const db = productDatabase();
+    const consent = /^submissions\/([^/]+)\/learning-consent$/.exec(path);
+    if (consent && (request.method === "GET" || request.method === "POST")) {
+      const id = decodeURIComponent(consent[1]);
+      noLegacy(id);
+      const item = await fetchSubmission(db, id);
+      if (request.method === "POST" && request.headers.get("origin") !== new URL(request.url).origin) throw new HttpError(403, "요청 출처를 확인할 수 없습니다.");
+      return productJson(await learningConsent(db, item, user.id, request.method === "POST" ? await readProductJson(request) : undefined));
+    }
     const admission = /^submissions\/([^/]+)\/admission-(line|history)$/.exec(path);
     if (admission && (request.method === "GET" || (admission[2] === "line" && request.method === "POST"))) {
       const id = decodeURIComponent(admission[1]);
@@ -780,7 +835,7 @@ export async function handleProductApi(request: Request, path = new URL(request.
     if (error instanceof Error && error.message.includes("PRODUCT_MEMBER_ROLE_MISMATCH")) {
       return productJson({ error: "계정 유형이 변경되었습니다. 새로고침한 뒤 다시 시도해 주세요.", code: "ACCOUNT_TYPE_CHANGED" }, 409);
     }
-    console.error("Product operation failed", error instanceof Error ? error.message : "Unknown error");
+    console.error("Product operation failed");
     return productJson({ error: "저장 중 문제가 발생했습니다. 입력 내용은 유지하고 다시 시도해 주세요.", code: "OPERATION_FAILED" }, 500);
   }
 }

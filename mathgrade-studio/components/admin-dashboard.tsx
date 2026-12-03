@@ -447,9 +447,9 @@ function AiPolicyForm({ initial, refresh, onAuthError }: { initial: AiAdminState
     </section>
     <section className="mg-admin-card mg-admin-detail" aria-label="AI 사용량">
       <h2>AI 사용량</h2>
-      <p className="mg-admin-hint">일일 한도는 한국 시간 자정에 갱신됩니다. 사용량을 확인할 수 없는 호출은 예약액으로 집계합니다.</p>
+      <p className="mg-admin-hint">일일 한도는 한국 시간 자정에 갱신됩니다. 고도화 채점은 한 요청에서 여러 모델 호출의 토큰을 합산합니다. 사용량을 확인할 수 없는 요청은 예약액으로 집계합니다.</p>
       <div className="mg-admin-table-wrap"><table className="mg-admin-table">
-        <thead><tr>{["기간", "호출 / 완료", "입력 토큰 (캐시)", "출력 토큰", "예상 비용", "예약액"].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
+        <thead><tr>{["기간", "채점 요청 / 완료", "입력 토큰 (캐시)", "출력 토큰", "예상 비용", "예약액"].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
         <tbody>{([[state.day, state.today], ["누적", state.total]] as const).map(([label, total]) => <tr key={label}>
           <th scope="row">{label}</th><td>{numbers.format(total.attempts)} / {numbers.format(total.completed)}</td>
           <td>{numbers.format(total.inputTokens)} ({numbers.format(total.cachedInputTokens)})</td><td>{numbers.format(total.outputTokens)}</td>
@@ -466,7 +466,73 @@ function AiAdministration({ onAuthError }: { onAuthError: (error: AdminApiError)
   const reload = () => setRefresh(value => value + 1);
   return <><h1 className="mg-admin-page-title">AI 사용 관리</h1>
     {query.data ? <AiPolicyForm key={refresh} initial={query.data} refresh={reload} onAuthError={onAuthError} /> : <QueryState loading={query.loading} error={query.error} onRetry={reload} />}
+    <GradingDataAdministration onAuthError={onAuthError} />
   </>;
+}
+
+type OfficialEntry = { id: string; title: string; revision: number; status: string; rights_until: string | null };
+function GradingDataAdministration({ onAuthError }: { onAuthError: (error: AdminApiError) => void }) {
+  const query = useAdminQuery<{ owner: boolean; learning: boolean; exportEnabled: boolean }>("/api/admin/grading-data", 0, onAuthError);
+  const [entries, setEntries] = useState<OfficialEntry[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  async function run(operation: () => Promise<void>) {
+    setError("");
+    setNotice("");
+    setBusy(true);
+    try { await operation(); }
+    catch (failure) {
+      if (failure instanceof AdminApiError && isAccessError(failure)) onAuthError(failure);
+      else setError(failure instanceof Error ? failure.message : "채점 자료를 처리하지 못했습니다.");
+    } finally { setBusy(false); }
+  }
+
+  const list = async () => setEntries((await adminRequest<{ entries: OfficialEntry[] }>("/api/admin/problem-bank")).entries);
+  if (!query.data?.owner) return null;
+  return <section className="mg-admin-card mg-admin-detail" aria-label="채점 자료 관리">
+    <h2>공식 문제은행 및 학습 후보</h2>
+    <button className="mg-admin-button" type="button" disabled={busy} onClick={() => void run(list)}>공식 문제 목록 불러오기</button>
+    {entries && <ul>{entries.map(entry => <li key={entry.id}>{entry.title} · v{entry.revision} · {entry.status === "verified" ? "등록" : "종료"} · <code>{entry.id}</code></li>)}</ul>}
+    <form className="mg-admin-role-form" onSubmit={event => {
+      event.preventDefault();
+      const values = new FormData(event.currentTarget);
+      void run(async () => {
+        const route = String(values.get("route"));
+        const response = await adminRequest<{ id?: string; next?: string; records?: unknown[] }>(`/api/admin/${route}`, {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: String(values.get("payload")),
+        });
+        if (response.records) {
+          const file = new Blob([response.records.map(record => JSON.stringify(record)).join("\n")], { type: "application/x-ndjson" });
+          const url = URL.createObjectURL(file);
+          const link = document.createElement("a");
+          link.href = url;
+          link.download = "qed-grading-corrections.jsonl";
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 60_000);
+          setNotice(`${response.records.length}건을 저장했습니다.${response.next ? ` 다음 요청의 after 값 ${response.next}` : ""}`);
+        } else {
+          setNotice(response.id ? `저장했습니다. 자료 ID ${response.id}` : "처리했습니다.");
+          if (route.startsWith("problem-bank")) await list();
+        }
+      });
+    }}>
+      <label className="mg-admin-field">작업<select name="route" disabled={busy}>
+        <option value="problem-bank">검증된 공식 문제와 기준 등록</option>
+        <option value="problem-bank/retire">공식 문제 이용 종료</option>
+        {query.data.learning && <><option value="learning-data/candidates">검토된 학습·평가 후보 등록</option><option value="learning-data/remove">학습·평가 후보 제거</option></>}
+        {query.data.learning && query.data.exportEnabled && <option value="learning-data/export">승인된 학습·평가 자료 내려받기</option>}
+      </select></label>
+      <label className="mg-admin-field">요청 JSON<textarea name="payload" rows={7} required disabled={busy} spellCheck={false} /></label>
+      <p className="mg-admin-hint">등록 전에 운영 문서의 요청 형식과 목적별 이용 권한을 확인하세요. 학습 후보에는 개인 식별정보를 검토한 텍스트만 입력하세요.</p>
+      <button className="mg-admin-button primary" disabled={busy}>선택한 작업 실행</button>
+    </form>
+    {notice && <p className="mg-admin-notice success" role="status">{notice}</p>}
+    {error && <p className="mg-admin-notice error" role="alert">{error}</p>}
+  </section>;
 }
 
 export function AdminDashboard({ signInUrl }: { signInUrl: string }) {

@@ -1,10 +1,15 @@
-import { PDFDocument, PDFFont, PDFPage, rgb } from "pdf-lib";
+import { PDFDocument, PDFFont, PDFImage, PDFPage, rgb } from "pdf-lib";
 import fontkit from "@pdf-lib/fontkit";
 import type { ExamFile, FeedbackVersion, SubmissionDetail } from "./product-types";
 import type { PdfOptions } from "./pdf";
 import { drawVisiblePdfPage } from "./pdf-page";
 
-export type ExamPdfOptions = PdfOptions & { generatedAt?: Date };
+import { splitMath, type MathSegmentValue } from "./math-content";
+import { examTypes } from "./exam-type";
+
+type Formula = Exclude<MathSegmentValue, { kind: "text" }>;
+type MathImage = { png: string | Uint8Array; width: number; height: number };
+export type ExamPdfOptions = PdfOptions & { generatedAt?: Date; mathImage?: (formula: Formula) => Promise<MathImage | null> };
 const PAGE = { width: 595.28, height: 841.89, margin: 43, bottom: 60 };
 const INK = rgb(.14, .11, .23);
 const MUTED = rgb(.38, .35, .44);
@@ -76,6 +81,27 @@ export async function generateExamFeedbackPdf(detail: SubmissionDetail, options:
   document.registerFontkit(fontkit);
   const korean = await document.embedFont(fontBytes, { subset: false });
   const math = await document.embedFont(mathFontBytes, { subset: true });
+  const formulaImages = new Map<string, { image: PDFImage; width: number; height: number }>();
+  if (options.mathImage) {
+    const texts = [submission.exam.title, result.summary, ...result.uncertainties, submission.question, result.questionResponse,
+      submission.exam.legacyPrompt, submission.legacyAnswer, submission.exam.problemText, submission.answerText,
+      ...submission.exam.items.flatMap(item => [item.label, item.criteria]),
+      ...result.items.flatMap(item => [item.label, item.evidence, item.feedback, item.solution, item.uncertainty,
+        ...(item.criteriaAwards ?? []).flatMap(award => [award.title, award.evidence])]),
+      ...detail.messages.map(message => message.text)];
+    const seen = new Set<string>();
+    for (const segment of texts.flatMap(text => splitMath(text ?? ""))) {
+      if (segment.kind === "text" || seen.has(segment.source)) continue;
+      if (seen.size >= 150) break;
+      seen.add(segment.source);
+      try {
+        const rendered = await options.mathImage(segment);
+        if (rendered && rendered.width > 0 && rendered.height > 0 && Number.isFinite(rendered.width + rendered.height)) {
+          formulaImages.set(segment.source, { image: await document.embedPng(rendered.png), width: rendered.width, height: rendered.height });
+        }
+      } catch { /* Preserve the original expression when the browser cannot render it. */ }
+    }
+  }
   const koreanChars = new Set(korean.getCharacterSet());
   const mathChars = new Set(math.getCharacterSet());
   const unsupported = new Set<string>();
@@ -141,11 +167,55 @@ export async function generateExamFeedbackPdf(detail: SubmissionDetail, options:
     y -= 40;
   }
   function ensure(height: number) { if (y - height < PAGE.bottom) addPage("시험 첨삭 리포트 · 계속"); }
-  function write(text: string, size = 10.5, color = INK, gap = 9) {
+  function write(text: string, size = 10.5, color = INK, gap = 9, x = PAGE.margin, space = width) {
+    const segments = formulaImages.size ? splitMath(text) : [];
+    if (segments.some(segment => segment.kind !== "text" && formulaImages.has(segment.source))) {
+      let line: { width: number; height: number; draw: (x: number, bottom: number) => void }[] = [];
+      let used = 0;
+      const flush = (blank = false) => {
+        if (!line.length && !blank) return;
+        const height = Math.max(size * 1.65, ...line.map(piece => piece.height + 2));
+        ensure(height);
+        let position = x;
+        for (const piece of line) {
+          piece.draw(position, y - height);
+          position += piece.width;
+        }
+        line = [];
+        used = 0;
+        y -= height;
+      };
+      for (const segment of segments) {
+        const rendered = segment.kind === "text" ? undefined : formulaImages.get(segment.source);
+        if (rendered && segment.kind !== "text") {
+          if (segment.kind === "block") flush();
+          const scale = Math.min(space / rendered.width, 280 / rendered.height, size / 10.5);
+          const w = rendered.width * scale, h = rendered.height * scale;
+          if (used + w > space + .001) flush();
+          line.push({ width: w, height: h, draw: (x, bottom) => page.drawImage(rendered.image, { x, y: bottom + 1, width: w, height: h }) });
+          used += w;
+          if (segment.kind === "block") flush();
+          continue;
+        }
+        const literal = segment.kind === "text" ? segment.text : segment.source;
+        for (const [index, paragraph] of literal.replace(/\r\n?/g, "\n").split("\n").entries()) {
+          if (index) flush(true);
+          for (const glyph of glyphs(paragraph)) {
+            const w = measure([glyph], size);
+            if (used + w > space) flush();
+            line.push({ width: w, height: size, draw: (x, bottom) => draw([glyph], x, bottom + size * .32, size, color) });
+            used += w;
+          }
+        }
+      }
+      flush();
+      y -= gap;
+      return;
+    }
     const leading = size * 1.65;
-    for (const line of wrap(text, size)) {
+    for (const line of wrap(text, size, space)) {
       ensure(leading);
-      draw(line, PAGE.margin, y - size, size, color);
+      draw(line, x, y - size, size, color);
       y -= leading;
     }
     y -= gap;
@@ -154,6 +224,13 @@ export async function generateExamFeedbackPdf(detail: SubmissionDetail, options:
   function labeledText(title: string, text: string) { ensure(55); write(title, 10, PURPLE, 3); write(text); }
 
   function scoreRow(name: string, score: string, header = false) {
+    if (!header && splitMath(name).some(segment => segment.kind !== "text" && formulaImages.has(segment.source))) {
+      ensure(31);
+      const top = y;
+      write(name, 10, INK, 5, PAGE.margin + 10, width - 130);
+      if (top >= y) draw(glyphs(score), PAGE.width - PAGE.margin - 10 - measure(glyphs(score), 10), y + 6, 10);
+      return;
+    }
     const lines = wrap(name, 10, width - 130);
     const height = Math.max(31, lines.length * 16 + 15);
     ensure(height);
@@ -207,7 +284,15 @@ export async function generateExamFeedbackPdf(detail: SubmissionDetail, options:
   write(`작성: ${version.authorName || (version.authorType === "ai" ? "AI" : "선생님")} · ${date(version.createdAt)}`, 9, MUTED, 4);
   write(`출력 생성: ${date(generatedAt)}  /  제출: ${date(submission.createdAt)}`, 9, MUTED, 12);
   write(`${Number(result.total.toFixed(2))} / ${Number(result.maximum.toFixed(2))}점`, 26, PURPLE, 15);
-  write(result.basis === "provided" ? "평가 기준: 시험에 등록된 자료와 채점기준" : "평가 기준: 일반 수리논술 평가 기준 · 대학 공식 채점 결과가 아닙니다.", 9, MUTED, 10);
+  if (!result.grading) write(result.basis === "provided" ? "평가 기준: 시험에 등록된 자료와 채점기준" : "평가 기준: 일반 수리논술 평가 기준 · 대학 공식 채점 결과가 아닙니다.", 9, MUTED, 10);
+  if (result.grading) {
+    const trace = result.grading;
+    const basis = trace.rubricSource === "official" ? "검증된 공식 채점기준" : trace.rubricSource === "generated" ? "AI 생성 채점기준" : "등록된 시험별 평가 자료";
+    write(`${examTypes[trace.examType].label} · ${basis}${trace.officialReference ? ` · ${trace.officialReference.title} v${trace.officialReference.revision}` : ""}`, 9, MUTED, 6);
+    if (trace.officialReference) write(trace.officialReference.url, 8.5, MUTED, 6);
+    if (trace.estimatedMaximum) write("시험지 배점이 확인되지 않은 문항에는 평가용 10점 배점을 적용했습니다.", 9, MUTED, 6);
+    if (trace.verification === "needs_review") write("검증에서 확인이 필요한 잠정 결과입니다.", 9, MUTED, 6);
+  }
   heading("문항별 성적");
   scoreRow("문항 / 소문항", "점수 / 배점", true);
   const parentIds = new Set(submission.exam.items.map(item => item.parentId).filter(Boolean));
@@ -252,6 +337,7 @@ export async function generateExamFeedbackPdf(detail: SubmissionDetail, options:
     }
     if (registered?.criteria) write(`등록 기준: ${registered.criteria}`, 9, MUTED, 7);
     labeledText("평가 근거", item.evidence || "평가 근거가 기록되지 않았습니다.");
+    for (const award of item.criteriaAwards ?? []) labeledText(`${award.title} · ${award.score}/${award.maximum}점`, award.evidence);
     labeledText("개선 방향과 첨삭", item.feedback || "추가 첨삭이 없습니다.");
     if (item.solution) labeledText("문제 풀이 검토", item.solution);
     if (item.uncertainty) write(`확인 필요: ${item.uncertainty}`, 10, MUTED, 8);
@@ -320,7 +406,8 @@ async function webpToPng(bytes: Uint8Array) {
 }
 
 export async function downloadExamFeedbackPdf(detail: SubmissionDetail, filename = "Q.E.D._시험첨삭리포트.pdf") {
-  const bytes = await generateExamFeedbackPdf(detail);
+  const { browserMathImages } = await import("./math-pdf-image");
+  const bytes = await generateExamFeedbackPdf(detail, { mathImage: browserMathImages() });
   const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/pdf" }));
   const link = window.document.createElement("a");
   link.href = url; link.download = filename;

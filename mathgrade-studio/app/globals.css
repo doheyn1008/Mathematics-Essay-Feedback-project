@@ -301,3 +301,14 @@ td { padding: 13px 14px; color:#111; border-top: 1px solid #efe7f5; vertical-ali
 
 .entry-mode-switch { display: flex; flex-wrap: wrap; gap: 8px; }
 .entry-mode-switch .button { flex: 1 1 160px; justify-content: center; }
+.p-math-content { white-space: pre-wrap; overflow-wrap: anywhere; }
+.p-math-inline, .p-math-block { white-space: normal; overflow-wrap: normal; }
+.p-math-inline { display: inline-block; max-width: 100%; vertical-align: middle; overflow-x: auto; }
+.p-math-block { display: block; max-width: 100%; overflow-x: auto; overflow-y: hidden; }
+.p-math-block > .katex-display { width: max-content; min-width: 100%; margin: .45em 0; }
+.p-math-fallback { font-family: var(--font-mono, monospace); }
+.p-detail button:focus-visible, .p-detail a:focus-visible, .p-detail input:focus-visible, .p-detail summary:focus-visible {
+  outline: 2px solid #6441a5;
+  outline-offset: 3px;
+}
+@media print { .p-math-block { overflow: visible; break-inside: avoid; } }

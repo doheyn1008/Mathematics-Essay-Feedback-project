@@ -13,8 +13,9 @@ const usageSchema = z.object({
   input_tokens_details: z.object({ cached_tokens: tokens }).nullish(),
 }).refine(usage => (usage.input_tokens_details?.cached_tokens ?? 0) <= usage.input_tokens);
 export type AiUsage = z.infer<typeof usageSchema>;
-export type AiAttachment = { type: string; size: number; description: string; open(): Promise<ReadableStream<Uint8Array>> };
+export type AiAttachment = { type: string; size: number; description: string; role?: string; open(): Promise<ReadableStream<Uint8Array>> };
 export type AiGradeInput = { text: string; attachments: AiAttachment[] };
+export type AiFormat<T> = { name: string; instructions: string; schema: object; parse(value: unknown): T };
 type Rates = { input: number; cached: number; output: number };
 
 export interface GradingProvider {
@@ -23,6 +24,7 @@ export interface GradingProvider {
   reserveCost: number;
   estimateCost(usage: AiUsage): number;
   grade(input: AiGradeInput): Promise<{ result: unknown; usage: AiUsage | null }>;
+  structured<T>(input: AiGradeInput, format: AiFormat<T>): Promise<{ result: T; usage: AiUsage | null }>;
 }
 
 export class AiProviderError extends HttpError {
@@ -33,7 +35,7 @@ export class AiProviderError extends HttpError {
 }
 
 const textField = { type: "string" };
-function requiredObject(properties: Record<string, object>) {
+export function requiredObject(properties: Record<string, object>) {
   return { type: "object", properties, required: Object.keys(properties), additionalProperties: false };
 }
 const resultSchema = requiredObject({
@@ -61,6 +63,7 @@ const instructions = [
   "읽을 수 없는 부분을 추측하지 마세요. 근거가 부족한 부분은 uncertainty와 uncertainties에 기록하고 점수의 한계를 총평에 설명하세요. 추가 질문이 있으면 직접 답하세요.",
   "등록된 채점기준을 실제로 사용한 경우에만 basis를 provided로 표시하세요. 일반 평가는 대학 공식 성적이 아닙니다. 선택적 설명을 쓸 필요가 없으면 빈 문자열 또는 빈 배열을 반환하세요.",
 ].join("\n");
+const gradeFormat: AiFormat<unknown> = { name: "math_essay_grade", instructions, schema: resultSchema, parse: value => structuredResult.parse(value) };
 
 const responseEnvelope = z.object({
   status: z.string(),
@@ -108,9 +111,9 @@ async function* base64Chunks(file: AiAttachment, encoder: TextEncoder, upload: U
   }
 }
 
-function azureRequestBody(deployment: string, input: AiGradeInput, signal: AbortSignal): string | ReadableStream<Uint8Array> {
+function azureRequestBody(deployment: string, input: AiGradeInput, signal: AbortSignal, format: AiFormat<unknown>): string | ReadableStream<Uint8Array> {
   const options = { model: deployment, store: false, max_output_tokens: maxOutputTokens, reasoning: { effort: "low" },
-    instructions, text: { format: { type: "json_schema", name: "math_essay_grade", strict: true, schema: resultSchema } } };
+    instructions: format.instructions, text: { format: { type: "json_schema", name: format.name, strict: true, schema: format.schema } } };
   const text = { type: "input_text", text: input.text };
   if (!input.attachments.length) return JSON.stringify({ ...options, input: [{ role: "user", content: [text] }] });
 
@@ -157,14 +160,14 @@ function azureRequestBody(deployment: string, input: AiGradeInput, signal: Abort
   return fixed.readable;
 }
 
-async function azureGrade(endpoint: URL, key: string, deployment: string, input: AiGradeInput, fetcher: typeof fetch, deadline: number) {
+async function azureGrade<T>(endpoint: URL, key: string, deployment: string, input: AiGradeInput, format: AiFormat<T>, fetcher: typeof fetch, deadline: number) {
   const signal = AbortSignal.timeout(deadline);
   let body: unknown;
   try {
     const response = await fetcher(endpoint, {
       // Workers accepts manual redirects. The non-2xx check below rejects them without forwarding the key.
       method: "POST", headers: { "api-key": key, "content-type": "application/json" }, signal, redirect: "manual",
-      body: azureRequestBody(deployment, input, signal),
+      body: azureRequestBody(deployment, input, signal, format),
     });
     if (response.status === 429) throw new AiProviderError(429, "AI 요청이 일시적으로 많습니다. 잠시 뒤 다시 시도하세요.", "AI_RATE_LIMITED", null, true, retryAfterSeconds(response.headers));
     if (!response.ok) throw new AiProviderError(502, "AI 채점 서비스가 요청을 처리하지 못했습니다.", "AI_PROVIDER_FAILURE");
@@ -186,7 +189,7 @@ async function azureGrade(endpoint: URL, key: string, deployment: string, input:
   if (parts.some(part => part.type === "refusal")) throw new AiProviderError(422, "AI가 제출 자료를 평가할 수 없습니다. 자료를 확인해 주세요.", "AI_REFUSED", measured);
   if (envelope.data.status !== "completed") throw new AiProviderError(502, "AI 채점이 완료되지 않았습니다. 답안 분량과 형식을 확인하세요.", "AI_INCOMPLETE", measured);
   const value = parts.filter(part => part.type === "output_text").map(part => part.text).join("");
-  try { return { result: structuredResult.parse(JSON.parse(value)), usage: measured }; }
+  try { return { result: format.parse(JSON.parse(value)), usage: measured }; }
   catch { throw new AiProviderError(502, "AI 채점 응답 형식이 올바르지 않습니다.", "AI_INVALID_RESPONSE", measured); }
 }
 
@@ -210,6 +213,7 @@ export function gradingProvider(fetcher: typeof fetch = fetch, deadline = timeou
       || Object.values(rates).some(rate => !Number.isFinite(rate) || rate <= 0 || rate > 1000) || rates.cached > rates.input) return null;
     endpoint.pathname = "/openai/v1/responses";
     return { name, deployment, reserveCost: cost({ input_tokens: maxInputTokens, output_tokens: maxOutputTokens }, rates),
-      estimateCost: usage => cost(usage, rates), grade: input => azureGrade(endpoint, key, deployment, input, fetcher, deadline) };
+      estimateCost: usage => cost(usage, rates), grade: input => azureGrade(endpoint, key, deployment, input, gradeFormat, fetcher, deadline),
+      structured: (input, format) => azureGrade(endpoint, key, deployment, input, format, fetcher, deadline) };
   } catch { return null; }
 }

@@ -62,11 +62,11 @@ export function aiPaused(): HttpError {
 
 type Funding = "trial" | "owner" | "entitlement";
 
-export async function reserveAiAttempt(db: D1Database, item: ExamSubmission, actor: string, provider: GradingProvider, funding: Funding): Promise<string> {
+export async function reserveAiAttempt(db: D1Database, item: ExamSubmission, actor: string, provider: GradingProvider, funding: Funding, calls = 1): Promise<string> {
   const id = crypto.randomUUID();
   const now = new Date();
   const started = now.toISOString();
-  const lease = new Date(now.getTime() + 120_000).toISOString();
+  const lease = new Date(now.getTime() + Math.max(120_000, calls * 45_000 + 60_000)).toISOString();
   // The insert and every budget/eligibility check share one SQLite statement.
   const gate = `WITH request(id, submission, student, actor, payer, day, started, lease, provider, deployment, cost, revision, funding) AS
     (VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)),
@@ -91,7 +91,7 @@ export async function reserveAiAttempt(db: D1Database, item: ExamSubmission, act
     WHEN (SELECT COALESCE(SUM(COALESCE(estimated_cost_microusd, reserved_cost_microusd)), 0) FROM product_ai_attempts WHERE day = r.day) + r.cost > p.daily_budget_microusd
       OR (SELECT COALESCE(SUM(COALESCE(estimated_cost_microusd, reserved_cost_microusd)), 0) FROM product_ai_attempts) + r.cost > p.total_budget_microusd THEN 'AI_BUDGET_LIMIT'
     ELSE NULL END AS code FROM request r CROSS JOIN product_ai_policy p WHERE p.id = 1)`;
-  const args = [id, item.id, item.studentId, actor, item.billingUserId, seoulDay(now), started, lease, provider.name, provider.deployment, provider.reserveCost, item.revision, funding];
+  const args = [id, item.id, item.studentId, actor, item.billingUserId, seoulDay(now), started, lease, provider.name, provider.deployment, provider.reserveCost * calls, item.revision, funding];
   const write = await db.prepare(`${gate} INSERT INTO product_ai_attempts
     (id, submission_id, student_id, actor_id, payer_id, day, started_at, lease_until, provider, deployment, reserved_cost_microusd, funding)
     SELECT id, submission, student, actor, payer, day, started, lease, provider, deployment, cost, funding FROM admission WHERE code IS NULL`).bind(...args).run();
@@ -110,10 +110,10 @@ export async function reserveAiAttempt(db: D1Database, item: ExamSubmission, act
   throw new HttpError(409, "요청 상태가 바뀌었습니다. 최신 기록을 확인하세요.", code ?? "REVISION_CONFLICT");
 }
 
-export function finishAiAttemptWrite(db: D1Database, id: string, provider: GradingProvider, outcome: string, usage: AiUsage | null, rejected = false, usageId: string | null = null) {
+export function finishAiAttemptWrite(db: D1Database, id: string, provider: GradingProvider, outcome: string, usage: AiUsage | null, rejected = false, usageId: string | null = null, usageComplete = true) {
   return db.prepare(`UPDATE product_ai_attempts SET outcome = ?, finished_at = ?, input_tokens = ?, cached_input_tokens = ?,
     output_tokens = ?, estimated_cost_microusd = ? WHERE id = ? AND outcome IS NULL
     AND (? IS NULL OR EXISTS (SELECT 1 FROM product_usage WHERE id = ?))`).bind(outcome, new Date().toISOString(),
     usage?.input_tokens ?? null, usage ? usage.input_tokens_details?.cached_tokens ?? 0 : null, usage?.output_tokens ?? null,
-    usage ? provider.estimateCost(usage) : rejected ? 0 : null, id, usageId, usageId);
+    usageComplete && usage ? provider.estimateCost(usage) : usageComplete && rejected ? 0 : null, id, usageId, usageId);
 }

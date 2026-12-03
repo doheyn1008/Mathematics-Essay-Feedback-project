@@ -1,3 +1,6 @@
+import { env } from "cloudflare:workers";
+import { problemBankList, registerProblem, retireProblem } from "./problem-bank";
+import { curateLearningCandidate, exportLearningData, removeLearningCandidate } from "./learning-data";
 import type {
   AdminCustomer,
   AdminCustomerCounts,
@@ -289,6 +292,19 @@ export async function handleAdminApi(request: Request, path: string): Promise<Re
     return productJson({ allowed: true });
   }
   const db = productDatabase();
+  if (path === "grading-data" && request.method === "GET") return productJson({ owner: actor.isOwner,
+    learning: actor.isOwner && env.AI_LEARNING_DATA_ENABLED === "true", exportEnabled: actor.isOwner && env.AI_DATA_EXPORT_ENABLED === "true" });
+  if (/^(problem-bank|learning-data)(?:\/|$)/.test(path)) {
+    if (!actor.isOwner) throw new HttpError(403, "소유자만 채점 자료를 관리할 수 있습니다.", "OWNER_REQUIRED");
+    if (path === "problem-bank" && request.method === "GET") return productJson(await problemBankList(db));
+    if (request.method === "POST") {
+      if (path === "problem-bank") return productJson(await registerProblem(db, await readProductJson(request), actor.id), 201);
+      if (path === "problem-bank/retire") return productJson(await retireProblem(db, readCustomerId(String((await readProductJson(request)).id ?? ""))));
+      if (path === "learning-data/candidates") return productJson(await curateLearningCandidate(db, await readProductJson(request), actor.id), 201);
+      if (path === "learning-data/remove") return productJson(await removeLearningCandidate(db, readCustomerId(String((await readProductJson(request)).id ?? ""))));
+      if (path === "learning-data/export") return productJson(await exportLearningData(db, await readProductJson(request)));
+    }
+  }
   if (path === "ai" || path === "ai/stop") {
     if (request.method === "GET" && path === "ai") return productJson(await aiAdminState(db, Boolean(gradingProvider())));
     if (request.method === "POST") {

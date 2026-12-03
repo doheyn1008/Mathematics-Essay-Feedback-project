@@ -21,6 +21,8 @@ const conflictWhere = `(${scopeWhere}) AND r.id <> ? AND (
 
 // For queries using v = product_versions and s = product_submissions. Bind 1 for a teacher, 0 for personal.
 export const eligibleAdmissionVersionSql = `v.published = 1
+  AND COALESCE(json_extract(v.data,'$.result.grading.estimatedMaximum'),0)=0
+  AND COALESCE(json_extract(v.data,'$.result.grading.verification'),'')!='needs_review'
   AND coalesce(json_extract(v.data, '$.materialVersion'), 1) = coalesce(json_extract(s.data, '$.materialVersion'), 1)
   AND ((? = 0 AND json_extract(v.data, '$.authorType') = 'ai')
     OR (json_extract(v.data, '$.authorType') = 'teacher' AND json_extract(v.data, '$.teacherReviewed') = 1))`;
