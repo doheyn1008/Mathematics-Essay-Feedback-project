@@ -128,7 +128,7 @@ export function ExamDetail({ detail, data, action, refresh, onBack, onPdf, demo,
       <strong>{formatFeedbackScore(submission.firstFeedbackScore) ?? "첨삭 대기"}</strong>
     </div>}
     {error && <p className="p-error" role="alert">{error}</p>}{submission.legacyId && <p className="p-note">이전 개별 문항 기록을 시험 한 건으로 연결했습니다. 원본·확정 결과를 보존하는 읽기 전용 기록입니다.</p>}
-    {data.capabilities.aiLearningData && data.user?.id === submission.studentId && !submission.legacyId && <LearningChoices submissionId={submission.id} action={action} />}
+    {data.capabilities.aiLearningData && data.user?.id === submission.studentId && !submission.legacyId && <LearningChoices key={submission.id} submissionId={submission.id} action={action} />}
     <div className="p-detail-grid"><section className="p-card"><div className={canCompareAdmissions ? "p-tabs p-tabs-admissions" : "p-tabs"} role="tablist" aria-label="시험 기록">
       {tabs.map(([key, label], index) => <button type="button" key={key} id={`${tabId}-${key}`} className={tab === key ? "active" : ""}
         role="tab" aria-selected={tab === key} aria-controls={`${tabId}-panel`} tabIndex={tab === key ? 0 : -1} onClick={() => setTab(key)}

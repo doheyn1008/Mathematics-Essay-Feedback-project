@@ -25,6 +25,7 @@ function purpose(value: unknown): Purpose {
 export async function learningConsent(db: D1Database, submission: ExamSubmission, userId: string, body?: Record<string, unknown>) {
   if (submission.studentId !== userId) throw new HttpError(403, "본인의 제출 기록에서 동의를 설정하세요.");
   const accepting = env.AI_LEARNING_DATA_ENABLED === "true";
+  const writes: D1PreparedStatement[] = [];
   if (body) {
     const kind = purpose(body.purpose);
     if (body.allowed === true) checkEnabled();
@@ -32,7 +33,7 @@ export async function learningConsent(db: D1Database, submission: ExamSubmission
       throw new HttpError(409, "현재 AI 성능 개선 안내를 읽고 선택을 저장하세요.");
     }
     const date = new Date().toISOString();
-    await db.batch([
+    writes.push(
       db.prepare(`INSERT INTO product_learning_consents (id,submission_id,student_id,purpose,sequence,allowed,policy_version,created_at)
         SELECT ?,?,?,?,COALESCE(MAX(sequence),0)+1,?,?,? FROM product_learning_consents WHERE submission_id=? AND purpose=?
         HAVING NOT EXISTS (SELECT 1 FROM product_learning_consents c WHERE c.submission_id=? AND c.purpose=?
@@ -40,18 +41,21 @@ export async function learningConsent(db: D1Database, submission: ExamSubmission
         .bind(crypto.randomUUID(), submission.id, userId, kind, Number(body.allowed), policyVersion, date,
           submission.id, kind, submission.id, kind, Number(body.allowed), policyVersion),
       ...(!body.allowed ? [db.prepare("DELETE FROM product_learning_candidates WHERE submission_id=? AND purpose=?").bind(submission.id, kind)] : []),
-    ]);
+    );
   }
-  const [currentRows, history] = await Promise.all([
+  const result = await db.batch<Consent>([
+    ...writes,
     db.prepare(`SELECT purpose,sequence,allowed,policy_version,created_at,id FROM product_learning_consents c
-      WHERE submission_id=? AND student_id=? AND ${latest}`).bind(submission.id, userId).all<Consent>(),
+      WHERE submission_id=? AND student_id=? AND ${latest}`).bind(submission.id, userId),
     db.prepare(`SELECT purpose,sequence,allowed,policy_version,created_at,id FROM product_learning_consents
-      WHERE submission_id=? AND student_id=? ORDER BY created_at DESC, sequence DESC LIMIT 100`).bind(submission.id, userId).all<Consent>(),
+      WHERE submission_id=? AND student_id=? ORDER BY created_at DESC, sequence DESC LIMIT 100`).bind(submission.id, userId),
   ]);
-  return { policyVersion, accepting, choices: Object.fromEntries(purposes.map(kind => {
-    const current = currentRows.results.find(row => row.purpose === kind);
-    return [kind, current?.policy_version === policyVersion && current.allowed === 1];
-  })), history: history.results.map(({ purpose, allowed, policy_version, created_at, sequence }) => ({ purpose, sequence, allowed: allowed === 1, policyVersion: policy_version, at: created_at })) };
+  const [currentRows, history] = result.slice(-2);
+  const granted = new Map(currentRows.results.filter(row => row.allowed === 1).map(row => [row.purpose, row.policy_version]));
+  return { policyVersion, accepting,
+    choices: Object.fromEntries(purposes.map(kind => [kind, granted.get(kind) === policyVersion])),
+    canWithdraw: Object.fromEntries(purposes.map(kind => [kind, granted.has(kind)])),
+    history: history.results.map(({ purpose, allowed, policy_version, created_at, sequence }) => ({ purpose, sequence, allowed: allowed === 1, policyVersion: policy_version, at: created_at })) };
 }
 
 export function redactLearningText(text: string, names: string[]) {

@@ -275,6 +275,20 @@ test('official problem bank retrieves an exact rubric, keeps altered constants i
   assert.equal((await f.call(endpoint, 'ordinary', record, { email: 'other@example.test' })).status, 403);
   const inserted = await f.call(endpoint, 'owner', record, options);
   assert.equal(inserted.status, 201, JSON.stringify(inserted.value));
+  const duplicateText = await f.call(endpoint, 'owner', { ...record, problemText: `  ${record.problemText}\r\n`, originalPdfSha256: '' }, options);
+  assert.equal(duplicateText.status, 409);
+  assert.equal(duplicateText.value.code, 'PROBLEM_BANK_DUPLICATE');
+  const duplicatePdf = await f.call(endpoint, 'owner', { ...record, problemText: `${record.problemText} (다른 전사)` }, options);
+  assert.equal(duplicatePdf.status, 409);
+  assert.equal(duplicatePdf.value.code, 'PROBLEM_BANK_DUPLICATE');
+  const newProblem = { ...record, problemText: '동시 등록을 검증하는 별도 합성 문제', originalPdfSha256: '' };
+  const competing = await Promise.all([f.call(endpoint, 'owner', newProblem, options), f.call(endpoint, 'owner', newProblem, options)]);
+  assert.deepEqual(competing.map(response => response.status).sort(), [201, 409]);
+  const competingId = competing.find(response => response.status === 201).value.id;
+  const conflictingRevision = await f.call(endpoint, 'owner', { ...newProblem, previousId: inserted.value.id }, options);
+  assert.equal(conflictingRevision.status, 409);
+  assert.equal(f.sqlite.prepare('SELECT status FROM product_problem_bank WHERE id=?').get(inserted.value.id).status, 'verified');
+  assert.equal((await f.call(`${endpoint}/retire`, 'owner', { id: competingId }, options)).status, 200);
   const forms = [];
   gradedStages(t, { request(form, input) {
     forms.push(form);
@@ -386,6 +400,7 @@ test('learning and evaluation are separate opt-ins, require documented rights an
   const consentPath = `submissions/${submission.id}/learning-consent`;
   const initial = await f.ok(consentPath, 'student');
   assert.deepEqual(initial.choices, { training: false, evaluation: false });
+  assert.deepEqual(initial.canWithdraw, { training: false, evaluation: false });
   assert.equal((await f.call(consentPath, 'teacher')).status, 403);
   assert.equal((await f.call(consentPath, 'outsider')).status, 403);
   gradedStages(t);
@@ -406,6 +421,7 @@ test('learning and evaluation are separate opt-ins, require documented rights an
   assert.equal((await f.call(consentPath, 'student', { purpose: 'training', allowed: true, policyVersion: initial.policyVersion }, { noOrigin: true })).status, 403);
   const consented = await choose('training', true);
   assert.deepEqual(consented.value.choices, { training: true, evaluation: false });
+  assert.deepEqual(consented.value.canWithdraw, { training: true, evaluation: false });
   assert.equal((await curate({ ...record, confirmRights: false })).status, 400);
   assert.equal((await curate(record)).status, 201);
   assert.equal((await exportData('training', false)).status, 403);
@@ -418,8 +434,18 @@ test('learning and evaluation are separate opt-ins, require documented rights an
   assert.deepEqual((await exportData('evaluation')).value.records, []);
   await choose('evaluation', true);
   assert.equal((await curate({ ...record, purpose: 'evaluation' })).status, 409);
+  const oldPolicy = 'synthetic-prior-policy';
+  f.sqlite.prepare("UPDATE product_learning_consents SET policy_version=? WHERE submission_id=? AND purpose='training'").run(oldPolicy, submission.id);
+  assert.deepEqual((await exportData('training')).value.records, []);
   runtime.AI_LEARNING_DATA_ENABLED = 'false';
-  assert.equal((await choose('training', false)).status, 200);
+  assert.equal((await f.ok('state', 'student')).capabilities.aiLearningData, true);
+  const legacyConsent = await f.ok(consentPath, 'student');
+  assert.equal(legacyConsent.accepting, false);
+  assert.deepEqual(legacyConsent.choices, { training: false, evaluation: true });
+  assert.deepEqual(legacyConsent.canWithdraw, { training: true, evaluation: true });
+  const withdrawn = await f.ok(consentPath, 'student', { purpose: 'training', allowed: false, policyVersion: oldPolicy });
+  assert.deepEqual(withdrawn.canWithdraw, { training: false, evaluation: true });
+  assert.equal(withdrawn.history.find(entry => entry.purpose === 'training').allowed, false);
   assert.equal(f.sqlite.prepare('SELECT COUNT(*) AS total FROM product_learning_candidates').get().total, 0);
   runtime.AI_LEARNING_DATA_ENABLED = 'true';
   assert.deepEqual((await exportData('training')).value.records, []);

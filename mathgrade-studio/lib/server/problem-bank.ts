@@ -86,14 +86,19 @@ export async function registerProblem(db: D1Database, body: Record<string, unkno
     .bind(previousId).first<{ series_id: string; revision: number }>() : null;
   if (previousId && !previous) throw new HttpError(409, "현재 검증 버전을 확인하세요.", "REVISION_CONFLICT");
   const id = crypto.randomUUID(), seriesId = previous?.series_id ?? id, revision = (previous?.revision ?? 0) + 1;
+  const hash = await tokenHash(document.problemText);
   const now = new Date().toISOString();
   const write = await db.batch([
     db.prepare(`INSERT INTO product_problem_bank (id,series_id,revision,canonical_hash,status,data,created_by,created_at,rights_until)
-      SELECT ?,?,?,?,'verified',?,?,?,? WHERE (? = '' OR EXISTS (SELECT 1 FROM product_problem_bank WHERE id = ? AND status = 'verified'))`)
-      .bind(id, seriesId, revision, await tokenHash(document.problemText), JSON.stringify(document), actorId, now, rightsUntil?.toISOString() ?? null, previousId, previousId),
+      SELECT ?,?,?,?,'verified',?,?,?,? WHERE (? = '' OR EXISTS (SELECT 1 FROM product_problem_bank WHERE id = ? AND status = 'verified'))
+      AND NOT EXISTS (SELECT 1 FROM product_problem_bank WHERE id <> ? AND ${live}
+        AND (canonical_hash = ? OR json_extract(data,'$.originalPdfSha256') = ?))`)
+      .bind(id, seriesId, revision, hash, JSON.stringify(document), actorId, now, rightsUntil?.toISOString() ?? null,
+        previousId, previousId, previousId, now, hash, originalPdfSha256 || null),
     db.prepare(`UPDATE product_problem_bank SET status='retired',retired_at=? WHERE id=? AND EXISTS (SELECT 1 FROM product_problem_bank WHERE id=?)`).bind(now, previousId, id),
   ]);
-  if (!write[0].meta.changes) throw new HttpError(409, "현재 검증 버전을 확인하세요.", "REVISION_CONFLICT");
+  if (!write[0].meta.changes) throw new HttpError(409, "같은 문제 원문이나 원본 PDF가 이미 등록되어 있는지, 수정 대상이 최신 검증 버전인지 확인하세요.",
+    previousId ? "REVISION_CONFLICT" : "PROBLEM_BANK_DUPLICATE");
   return { id, seriesId, revision };
 }
 
