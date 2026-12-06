@@ -1,0 +1,4 @@
+# qed.it.kr is deployed by Cloudflare Workers. Skip automatic Netlify
+# production builds so merging into main only releases to the live host.
+[context.production]
+  ignore = "exit 0"
