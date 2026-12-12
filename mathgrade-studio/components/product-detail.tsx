@@ -24,6 +24,9 @@ export function resultStatus(detail: SubmissionDetail["submission"]) {
 }
 const failureText = (failure: unknown) => failure instanceof Error ? failure.message : "처리하지 못했습니다. 다시 시도해 주세요.";
 
+const scoreState = (item: ItemFeedback) => item.maxScore <= 0 ? "partial" : item.score >= item.maxScore ? "correct" : item.score <= 0 ? "incorrect" : "partial";
+const scoreStateLabel = { correct: "기준 충족", incorrect: "다시 확인", partial: "보완 필요" };
+
 function ResultView({ version }: { version: FeedbackVersion }) {
   const result = version.result;
   const trace = result.grading;
@@ -32,14 +35,14 @@ function ResultView({ version }: { version: FeedbackVersion }) {
   const errors = { calculation: "계산 실수", logic: "논리적 오류", concept: "개념 오류", unreadable: "판독 필요", missing: "근거 누락" };
   return <div className="p-result">
     <div className="p-scorecard"><div><span className="p-eyebrow">EXAM REPORT</span><h2>시험 성적표</h2><p>{version.teacherReviewed ? "선생님 검토 완료" : version.authorType === "ai" ? "AI 첨삭 결과 · 선생님 검토 전" : "선생님 검토 초안 · 학생 비공개"}</p></div><div className="p-bigscore">{result.total}<small>/ {result.maximum}</small></div></div>
-    <div className="p-score-grid">{result.items.map(item => <div key={item.itemId}><span><MathContent text={item.label} /></span><strong>{item.score}<small> / {item.maxScore}</small></strong><div className="p-progress"><i style={{ width: `${Math.min(100, item.maxScore ? item.score / item.maxScore * 100 : 0)}%` }} /></div></div>)}</div>
+    <div className="p-score-grid">{result.items.map(item => <div key={item.itemId} data-score-state={scoreState(item)}><span><MathContent text={item.label} /></span><strong>{item.score}<small> / {item.maxScore}</small></strong><div className="p-progress"><i style={{ width: `${Math.min(100, item.maxScore ? item.score / item.maxScore * 100 : 0)}%` }} /></div></div>)}</div>
     <div className="p-summary"><h3>시험 총평</h3><p><MathContent text={result.summary} /></p></div>
     <p className="p-help">평가 근거 · {rubric}{trace?.officialReference && <> · <a href={trace.officialReference.url} target="_blank" rel="noreferrer">{trace.officialReference.title} v{trace.officialReference.revision}</a></>}{trace && <> · {examTypes[trace.examType].label} · {trace.typeSource === "selected" ? "직접 선택" : trace.typeSource === "registered" ? "공식 자료 유형" : "자동 분류"}</>}</p>
     {trace?.estimatedMaximum && <p className="p-note p-warning">시험지 배점이 확인되지 않은 문항에는 평가용 10점 배점을 적용했습니다.</p>}
     {trace?.verification === "needs_review" && <p className="p-note p-warning">검증에서 확인이 필요한 잠정 결과입니다.</p>}
     {trace?.verification === "verified" && <p className="p-help">AI 재검증 완료</p>}
     {!!result.uncertainties.length && <div className="p-note p-warning"><strong>판독·판단 확인 필요</strong><ul>{result.uncertainties.map((u, i) => <li key={i}><MathContent text={u} /></li>)}</ul></div>}
-    {result.items.map(item => <details className="p-feedback-item" key={item.itemId} open><summary><span><MathContent text={item.label} /></span><strong>{item.score} / {item.maxScore}점</strong><ChevronDown size={16} /></summary><dl><dt>평가 근거</dt><dd>{item.criteriaAwards?.length ? <ul>{item.criteriaAwards.map(award => <li key={award.criterionId}>
+    {result.items.map(item => <details className="p-feedback-item" key={item.itemId} open><summary><span><MathContent text={item.label} /></span><span className={`qed-score-state ${scoreState(item)}`}>{scoreStateLabel[scoreState(item)]}</span><strong>{item.score} / {item.maxScore}점</strong><ChevronDown size={16} /></summary><dl><dt>평가 근거</dt><dd>{item.criteriaAwards?.length ? <ul>{item.criteriaAwards.map(award => <li key={award.criterionId}>
       <strong><MathContent text={award.title} /> · {award.score}/{award.maximum}점{award.error !== "none" ? ` · ${errors[award.error]}` : ""}</strong><br />
       {award.description && <><MathContent text={award.description} /><br /></>}
       <MathContent text={award.evidence} /></li>)}</ul> : <MathContent text={item.evidence || "별도 근거가 없습니다."} />}</dd><dt>개선 방향</dt><dd><MathContent text={item.feedback || "추가 피드백이 없습니다."} /></dd>{item.solution && <><dt>풀이 검토</dt><dd><MathContent text={item.solution} /></dd></>}{item.uncertainty && <><dt>확인할 부분</dt><dd className="p-warning-text"><MathContent text={item.uncertainty} /></dd></>}</dl></details>)}

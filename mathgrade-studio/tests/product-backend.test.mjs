@@ -305,7 +305,7 @@ test('official problem bank retrieves an exact rubric, keeps altered constants i
   const forms = [];
   gradedStages(t, { request(form, input) {
     forms.push(form);
-    if (form === 'qed_independent_rubric') {
+    if (form === 'qed_independent_rubric' && input.problemText !== syntheticProblem) {
       assert.ok(input.nonAuthoritativeSearchHints.length > 0);
       assert.ok(input.nonAuthoritativeSearchHints.every(hint => !Object.hasOwn(hint, 'items')));
     }
@@ -323,6 +323,14 @@ test('official problem bank retrieves an exact rubric, keeps altered constants i
   assert.equal(exactPdf.grading.match, 'EXACT');
   assert.equal(exactPdf.grading.rubricSource, 'official');
   assert.deepEqual(forms.slice(2), ['qed_criterion_assessment', 'qed_assessment_verification']);
+  const agreedPdf = await run('exact-original-and-text', {}, [{ role: 'problem', bytes: officialBytes }]);
+  assert.equal(agreedPdf.grading.rubricSource, 'official');
+  assert.deepEqual(forms.slice(4), ['qed_criterion_assessment', 'qed_assessment_verification']);
+  assert.deepEqual(f.sqlite.prepare('SELECT reserved_cost_microusd FROM product_ai_attempts ORDER BY rowid').all()
+    .map(row => row.reserved_cost_microusd), [168768, 168768, 168768]);
+  const mismatched = await run('text-disagrees-with-pdf', { problemText: syntheticProblem.replace('4x', '6x') }, [{ role: 'problem', bytes: officialBytes }]);
+  assert.equal(mismatched.grading.rubricSource, 'generated');
+  assert.deepEqual(forms.slice(6), ['qed_problem_transcription', 'qed_independent_rubric', 'qed_criterion_assessment', 'qed_assessment_verification']);
   const altered = await run('altered', { problemText: syntheticProblem.replace('4x', '6x') });
   assert.equal(altered.grading.match, 'CANDIDATE');
   assert.equal(altered.grading.rubricSource, 'generated');
@@ -332,6 +340,56 @@ test('official problem bank retrieves an exact rubric, keeps altered constants i
   assert.equal((await run('next')).grading.officialReference.revision, 2);
   assert.equal((await f.call(`${endpoint}/retire`, 'owner', { id: next.value.id }, options)).status, 200);
   assert.equal(f.sqlite.prepare('SELECT COUNT(*) AS total FROM product_problem_fts').get().total, 0);
+});
+
+test('synthetic grading benchmark replays 12 reviewed scoring cases through the OpenAI request and persistence path', async t => {
+  const corpus = JSON.parse(await readFile(new URL('../benchmarks/synthetic-grading-v1.json', import.meta.url), 'utf8'));
+  assert.equal(corpus.origin, 'synthetic');
+  const f = fixture(t);
+  await f.register('student', 'personal', true);
+  turnOnGradingV2(f);
+  runtime.AI_GRADING_PROVIDER = 'openai';
+  runtime.OPENAI_MODEL = 'gpt-6-luna';
+  runtime.OPENAI_API_KEY = 'synthetic-test-key';
+  runtime.ADMIN_SITE_ORIGIN = 'https://example.test';
+  runtime.ADMIN_OWNER_EMAIL = 'owner@example.test';
+  let current;
+  const upstream = gradedStages(t, {
+    request(form, input) {
+      if (form === 'qed_criterion_assessment') assert.equal(input.answerText, current.case.answer);
+    },
+    transform(form, value) {
+      if (form !== 'qed_criterion_assessment') return value;
+      const awards = current.problem.criteria.map(({ id, points }, index) => {
+        const score = current.case.scores[index];
+        assert.ok(score >= 0 && score <= points);
+        return { criterionId:id, score, evidence:current.case.rationale,
+          error:score === points ? 'none' : current.case.kind === 'calculation' ? 'calculation'
+            : current.case.kind === 'logic' ? 'logic' : current.case.kind === 'wrong' ? 'concept' : score ? 'none' : 'missing' };
+      });
+      return { ...value, items: [{ ...value.items[0], awards }] };
+    },
+  }, mockOpenAI);
+  const kinds = new Set();
+  for (const problem of corpus.problems) {
+    const registered = await f.call('/api/admin/problem-bank', 'owner', {
+      title:problem.id, examType:problem.examType, problemText:problem.problem, sourceUrl:'https://example.test/synthetic',
+      sourceVersion:'synthetic-v1', rightsEvidence:'자체 제작 합성 자료', confirmOfficial:true, confirmAiRights:true,
+      items:[{ itemId:'q1', label:'1번', maxScore:10, solution:problem.solution, alternatives:problem.alternatives, criteria:problem.criteria }],
+    }, { email:runtime.ADMIN_OWNER_EMAIL });
+    assert.equal(registered.status, 201, JSON.stringify(registered.value));
+    for (const entry of problem.cases) {
+      current = { problem, case:entry };
+      kinds.add(entry.kind);
+      const submission = await personalAnswer(f, entry.id, entry.answer, { problemText:problem.problem });
+      const { result } = (await f.ok(`submissions/${submission.id}/analyze`, 'student', {revision:1})).submission.latestVersion;
+      assert.equal(result.grading.rubricSource, 'official');
+      assert.equal(result.total, entry.scores.reduce((sum, score) => sum + score, 0), entry.id);
+      assert.deepEqual(result.items[0].criteriaAwards.map(award => award.score), entry.scores, entry.id);
+    }
+  }
+  assert.deepEqual([...kinds].sort(), ['alternative','calculation','correct','logic','partial','wrong']);
+  assert.equal(upstream.callCount(), 24);
 });
 
 test('v2 stores full credit at the exact official maximum on either side of a rounding boundary', async t => {
@@ -968,6 +1026,47 @@ test('a teacher removed during result ingestion cannot receive unpublished AI fe
   assert.equal(retained.latestVersion.published, false);
   assert.equal(retained.latestVersion.result.summary, 'private-unpublished-feedback');
 });
+
+test('teacher review checks membership again inside the write transaction', async t => {
+  const f = fixture(t);
+  const { room, work } = await f.base();
+  await f.register('co-teacher', 'teacher', true);
+  await f.ok('classes/join', 'co-teacher', { code: room.teacherCode });
+  const submission = await f.submit('student', work.id);
+  const batch = f.db.batch.bind(f.db);
+  f.db.batch = statements => {
+    if (statements.some(entry => entry.sql.includes('INSERT INTO product_versions'))) {
+      f.sqlite.prepare('DELETE FROM product_members WHERE class_id=? AND user_id=?').run(room.id, 'co-teacher');
+    }
+    return batch(statements);
+  };
+  const response = await f.call(`submissions/${submission.id}/review`, 'co-teacher', { revision:1, publish:true, result:result() });
+  assert.equal(response.value.code, 'REVISION_CONFLICT');
+  assert.equal(f.sqlite.prepare('SELECT COUNT(*) AS count FROM product_versions').get().count, 0);
+});
+
+for (const change of ['lease', 'plan']) {
+  test(`AI persistence rejects a changed ${change} before saving or debiting`, async t => {
+    const f = fixture(t);
+    await f.register('student', 'personal', true);
+    const submission = await personalAnswer(f, `race-${change}`, '합성 답안');
+    mockAzure(t, async () => azureResponse(result()));
+    f.sqlite.exec('UPDATE product_ai_policy SET paused=0');
+    const batch = f.db.batch.bind(f.db);
+    f.db.batch = statements => {
+      if (statements.some(entry => entry.sql.includes('INSERT INTO product_versions'))) {
+        if (change === 'lease') f.sqlite.exec("UPDATE product_ai_attempts SET lease_until='2000-01-01T00:00:00.000Z'");
+        else f.sqlite.exec("UPDATE product_entitlements SET plan='teacher' WHERE user_id='student'");
+      }
+      return batch(statements);
+    };
+    const response = await f.call(`submissions/${submission.id}/analyze`, 'student', { revision:1 });
+    assert.equal(response.value.code, 'REVISION_CONFLICT');
+    assert.equal(f.sqlite.prepare('SELECT COUNT(*) AS count FROM product_versions').get().count, 0);
+    assert.equal(f.sqlite.prepare('SELECT used FROM product_entitlements').get().used, 0);
+    assert.ok(f.sqlite.prepare('SELECT input_tokens FROM product_ai_attempts').get().input_tokens > 0);
+  });
+}
 
 test('account types are immutable; paid grants cannot be obtained through public routes or legacy modes',async t=>{
   const f=fixture(t);

@@ -1,4 +1,14 @@
-# qed.it.kr is deployed by Cloudflare Workers. Skip automatic Netlify
-# production builds so merging into main only releases to the live host.
+# The live application remains a Cloudflare Worker. Netlify hosts UI previews.
+[build]
+  base = "mathgrade-studio"
+
 [context.production]
   ignore = "exit 0"
+
+[context.deploy-preview]
+  command = "npm run build:preview"
+  publish = "dist-preview"
+
+[context.deploy-preview.environment]
+  NODE_VERSION = "24"
+  NETLIFY_NEXT_PLUGIN_SKIP = "true"
