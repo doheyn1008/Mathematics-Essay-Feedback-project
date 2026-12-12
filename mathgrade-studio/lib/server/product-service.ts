@@ -1,6 +1,6 @@
 import { learningConsent } from "./learning-data";
 import { isExamType, type ExamType } from "../exam-type";
-import { gradeWithRubric, gradingV2Calls } from "./grading-workflow";
+import { gradeWithRubric, prepareGrading } from "./grading-workflow";
 import { inspectGradingMaterials } from "./grading-materials";
 import { isExamDifficulty, type ExamDifficulty } from "../exam-difficulty";
 import { phoneTrial, requirePhoneTrial } from "./product-phone";
@@ -464,14 +464,21 @@ async function saveReview(id: string, body: Record<string, unknown>, user: Produ
   const db = productDatabase();
   const item = await fetchSubmission(db, id);
   if (!item.classId) throw new HttpError(403, "담당 반의 시험만 선생님 첨삭을 추가할 수 있습니다.");
-  await requireClassTeacher(db, item.classId, user.id, true);
+  await requireClassTeacher(db, item.classId, user.id);
+  const teacherEntitlement = await requireEntitlement(db, user.id, ["teacher"]);
   requireActiveClass(await getClass(db,item.classId));
   revision(body.revision, item.revision);
   if (typeof body.publish !== "boolean") throw new HttpError(400, "임시 저장 또는 확정 공개를 선택하세요.");
   const result = validateExamResult(body.result, item, body.publish);
-  const grading = item.latestVersion?.result.grading;
+  const previousResult = item.latestVersion?.result;
+  const grading = previousResult?.grading;
   if (grading && (item.latestVersion?.materialVersion ?? 1) === (item.materialVersion ?? 1)) {
     result.grading = { ...grading, verification: body.publish ? "teacher_reviewed" : grading.verification };
+    for (const reviewed of result.items) {
+      const previous = previousResult?.items.find(entry => entry.itemId === reviewed.itemId);
+      if (previous?.criteriaAwards && previous.score === reviewed.score && previous.maxScore === reviewed.maxScore &&
+          previous.evidence === reviewed.evidence) reviewed.criteriaAwards = previous.criteriaAwards;
+    }
   }
   const profile = await requireProfile(db, user.id, ["teacher"]);
   const timestamp = now();
@@ -479,7 +486,14 @@ async function saveReview(id: string, body: Record<string, unknown>, user: Produ
   const updated: ExamSubmission = { ...item, latestVersion: version, revision: item.revision + 1, updatedAt: timestamp, visibility: body.publish ? "visible" : item.visibility, reviewStatus: body.publish ? "reviewed" : item.reviewStatus };
   const notices = body.publish ? await notificationWrites(db,updated,"feedback",`feedback:${version.id}`) : [];
   const writes = await db.batch([
-    db.prepare("UPDATE product_submissions SET data = ?, revision = ? WHERE id = ? AND revision = ?").bind(JSON.stringify(updated), updated.revision, id, item.revision),
+    db.prepare(`UPDATE product_submissions SET data = ?, revision = ? WHERE id = ? AND revision = ?
+      AND EXISTS (SELECT 1 FROM product_classes c JOIN product_members m ON m.class_id=c.id
+        WHERE c.id=product_submissions.class_id AND json_extract(c.data,'$.archivedAt') IS NULL AND m.user_id=? AND m.role='teacher')
+      AND NOT EXISTS (SELECT 1 FROM product_closed_accounts WHERE user_id=?)
+      AND (?=1 OR EXISTS (SELECT 1 FROM product_entitlements WHERE user_id=? AND plan='teacher' AND status='active'
+        AND (expires_at IS NULL OR expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now'))))`)
+      .bind(JSON.stringify(updated), updated.revision, id, item.revision, user.id, user.id,
+        Number(teacherEntitlement.source === "owner"), user.id),
     db.prepare("INSERT INTO product_versions (id, submission_id, version, published, data, created_at) SELECT ?, ?, ?, ?, ?, ? FROM product_submissions WHERE id = ? AND revision = ? AND json_extract(data, '$.latestVersion.id') = ?").bind(version.id, id, version.version, body.publish ? 1 : 0, JSON.stringify(version), timestamp, id, updated.revision, version.id),
     ...notices,
   ]);
@@ -527,18 +541,30 @@ export async function ingestAnalysisResult(db: D1Database, id: string, expectedR
   const reward = usageRewardPolicy();
   const rewardWrites: D1PreparedStatement[] = [];
   if (!ownerFunded && item.exam.originContributionId && reward.amount !== null && entitlement?.plan === "personal_premium") rewardWrites.push(db.prepare("INSERT OR IGNORE INTO product_point_events (id,user_id,contribution_id,learner_id,kind,amount,policy_version,created_at) SELECT ?,c.contributor_id,c.id,?,'usage_reward',?,?,? FROM product_contributions c WHERE c.id = ? AND c.status = 'published' AND c.contributor_id != ? AND EXISTS (SELECT 1 FROM product_usage WHERE id = ?)").bind(makeId(),item.studentId,reward.amount,reward.version,timestamp,item.exam.originContributionId,item.studentId,usageId));
+  const databaseNow = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
   let policyGate = attempt ? ` AND EXISTS (SELECT 1 FROM product_ai_attempts a JOIN product_ai_policy p ON p.id=1
-    WHERE a.id = ? AND a.outcome IS NULL AND a.lease_until > ? AND p.paused = 0)` : "";
-  const policyArgs = attempt ? [attempt.id, timestamp] : [];
+    WHERE a.id=? AND a.submission_id=product_submissions.id AND a.payer_id=product_submissions.billing_user_id
+      AND a.outcome IS NULL AND a.lease_until > ${databaseNow} AND p.paused=0
+      AND NOT EXISTS (SELECT 1 FROM product_closed_accounts WHERE user_id IN (a.actor_id,a.student_id,a.payer_id))
+      AND (product_submissions.class_id IS NULL OR EXISTS (SELECT 1 FROM product_classes c JOIN product_members m ON m.class_id=c.id
+        WHERE c.id=product_submissions.class_id AND json_extract(c.data,'$.archivedAt') IS NULL
+          AND m.user_id=a.actor_id AND (m.role='teacher' OR (m.role='student' AND a.actor_id=a.student_id))))
+      AND (product_submissions.assignment_id IS NULL OR EXISTS (SELECT 1 FROM product_assignments request_assignment
+        WHERE request_assignment.id=product_submissions.assignment_id AND json_extract(request_assignment.data,'$.cancelledAt') IS NULL)))` : "";
+  const policyArgs = attempt ? [attempt.id] : [];
   if (attempt?.advanced?.officialId) {
-    policyGate += " AND EXISTS (SELECT 1 FROM product_problem_bank WHERE id=? AND status='verified' AND (rights_until IS NULL OR rights_until>?))";
-    policyArgs.push(attempt.advanced.officialId, timestamp);
+    policyGate += ` AND EXISTS (SELECT 1 FROM product_problem_bank WHERE id=? AND status='verified' AND (rights_until IS NULL OR rights_until > ${databaseNow}))`;
+    policyArgs.push(attempt.advanced.officialId);
   }
   const update = isTrial
     ? db.prepare("UPDATE product_submissions SET data = ?, revision = ? WHERE id = ? AND revision = ? AND EXISTS (SELECT 1 FROM product_phone_trials WHERE user_id = ? AND used_submission_id IS NULL)" + policyGate).bind(JSON.stringify(updated),updated.revision,id,item.revision,payer,...policyArgs)
     : ownerFunded
     ? db.prepare("UPDATE product_submissions SET data=?,revision=? WHERE id=? AND revision=? AND NOT EXISTS (SELECT 1 FROM product_closed_accounts WHERE user_id=?) AND (? IS NULL OR EXISTS (SELECT 1 FROM product_classes WHERE id=? AND json_extract(data,'$.billingTeacherId')=?))" + policyGate).bind(JSON.stringify(updated),updated.revision,id,item.revision,payer,item.classId,item.classId,payer,...policyArgs)
-    : db.prepare("UPDATE product_submissions SET data = ?, revision = ? WHERE id = ? AND revision = ? AND EXISTS (SELECT 1 FROM product_entitlements WHERE user_id = ? AND status = 'active' AND analysis_limit IS NOT NULL AND used < analysis_limit AND (expires_at IS NULL OR expires_at > ?)) AND (? IS NULL OR EXISTS (SELECT 1 FROM product_classes WHERE id = ? AND json_extract(data, '$.billingTeacherId') = ?))" + policyGate).bind(JSON.stringify(updated), updated.revision, id, item.revision, payer, timestamp, item.classId, item.classId, payer, ...policyArgs);
+    : db.prepare(`UPDATE product_submissions SET data = ?, revision = ? WHERE id = ? AND revision = ?
+        AND EXISTS (SELECT 1 FROM product_entitlements WHERE user_id=? AND plan=? AND status='active'
+          AND analysis_limit IS NOT NULL AND used < analysis_limit AND (expires_at IS NULL OR expires_at > ${databaseNow}))
+        AND (? IS NULL OR EXISTS (SELECT 1 FROM product_classes WHERE id=? AND json_extract(data,'$.billingTeacherId')=?))` + policyGate)
+      .bind(JSON.stringify(updated), updated.revision, id, item.revision, payer, entitlement!.plan, item.classId, item.classId, payer, ...policyArgs);
   const debit = isTrial
     ? db.prepare("UPDATE product_phone_trials SET used_submission_id = ?, consumed_at = ? WHERE user_id = ? AND used_submission_id IS NULL AND EXISTS (SELECT 1 FROM product_usage WHERE id = ?)").bind(id,timestamp,payer,usageId)
     : db.prepare("UPDATE product_entitlements SET used = used + 1 WHERE user_id = ? AND EXISTS (SELECT 1 FROM product_usage WHERE id = ?)").bind(payer,usageId);
@@ -579,10 +605,9 @@ async function analyze(id: string, body: Record<string, unknown>, user: ProductU
   if (!provider) throw new HttpError(503, "AI 연결을 준비 중입니다. 제출은 저장되었고 첨삭 횟수는 차감되지 않았습니다.", "AI_NOT_CONFIGURED");
   if ((await aiPolicy(db)).paused) throw aiPaused();
   const input = await providerInput(db, env.BUCKET, item);
-  const advanced = env.AI_GRADING_V2 === "true";
-  const originalPdfSha256 = advanced ? await inspectGradingMaterials(input) : undefined;
+  const advanced = env.AI_GRADING_V2 === "true" ? await prepareGrading(db, input, item, await inspectGradingMaterials(input)) : null;
   const attempt = await reserveAiAttempt(db, item, user.id, provider, funding.isTrial ? "trial" : funding.ownerFunded ? "owner" : "entitlement",
-    advanced ? gradingV2Calls(input) : 1);
+    advanced?.calls ?? 1);
   let usage: AiUsage | null = null;
   let usageComplete = true;
   const stages: AiUsage[] = [];
@@ -601,7 +626,7 @@ async function analyze(id: string, body: Record<string, unknown>, user: ProductU
   let updated: ExamSubmission;
   try {
     if (advanced) {
-      const grading = await gradeWithRubric(db, provider, input, item, attempt, guard, meter, originalPdfSha256);
+      const grading = await gradeWithRubric(db, provider, input, item, attempt, guard, meter, advanced);
       await guard();
       updated = await ingestAnalysisResult(db, id, item.revision, grading.result, { id: attempt, provider, usage, usageComplete, stages, advanced: grading });
     } else {

@@ -226,9 +226,8 @@ export async function generateExamFeedbackPdf(detail: SubmissionDetail, options:
   function scoreRow(name: string, score: string, header = false) {
     if (!header && splitMath(name).some(segment => segment.kind !== "text" && formulaImages.has(segment.source))) {
       ensure(31);
-      const top = y;
       write(name, 10, INK, 5, PAGE.margin + 10, width - 130);
-      if (top >= y) draw(glyphs(score), PAGE.width - PAGE.margin - 10 - measure(glyphs(score), 10), y + 6, 10);
+      draw(glyphs(score), PAGE.width - PAGE.margin - 10 - measure(glyphs(score), 10), y + 6, 10);
       return;
     }
     const lines = wrap(name, 10, width - 130);

@@ -2,11 +2,21 @@ import { examTypes } from "../exam-type";
 import type { ExamResult, ExamSubmission, GradingTrace, ItemFeedback } from "../product-types";
 import { AiProviderError, type AiFormat, type AiGradeInput, type AiUsage, type GradingProvider } from "./ai-provider";
 import { assessmentFormat, gradingPromptVersion, roundScore, rubricFormat, transcriptionFormat, verificationFormat } from "./grading-contract";
-import { matchOriginalPdf, matchProblem, problemBankActive } from "./problem-bank";
+import { canonicalProblem, matchOriginalPdf, matchProblem, problemBankActive } from "./problem-bank";
 import { tokenHash } from "./product-login";
 
-export function gradingV2Calls(input: AiGradeInput) {
-  return input.attachments.some(file => file.role === "problem" || file.role === "mixed") ? 4 : 3;
+export async function prepareGrading(db: D1Database, input: AiGradeInput, item: ExamSubmission, pdfHash?: string) {
+  const problemFiles = input.attachments.filter(file => file.role === "problem" || file.role === "mixed");
+  const savedText = item.exam.problemText ?? "";
+  const pdf = pdfHash ? await matchOriginalPdf(db, pdfHash) : null;
+  // When both sources are provided, the registered PDF must agree with the saved text.
+  const original = pdf && (!savedText || canonicalProblem(savedText) === pdf.document.problemText) ? pdf : null;
+  const transcribe = !original && problemFiles.length > 0;
+  const match = original ?? (transcribe ? null : await matchProblem(db, savedText, true));
+  const provided = item.exam.items.some(entry => entry.criteria.trim()) || input.attachments.some(file => file.role === "rubric");
+  const official = !provided && match?.match === "EXACT" && (!item.exam.items.length || (item.exam.items.length === match.document.items.length && item.exam.items.every(entry =>
+    match.document.items.some(reference => reference.itemId === entry.id && reference.maxScore === entry.maxScore && reference.label === entry.label)))) ? match : null;
+  return { problemFiles, savedText, original, transcribe, match, provided, official, calls: 2 + Number(transcribe) + Number(!official) };
 }
 
 function badResult() {
@@ -15,8 +25,9 @@ function badResult() {
 
 export async function gradeWithRubric(db: D1Database, provider: GradingProvider, input: AiGradeInput, item: ExamSubmission,
   runId: string, guard: () => Promise<void>, meter: (usage: AiUsage | null) => void,
-  originalPdfSha256?: string): Promise<{ result: Omit<ExamResult, "total" | "maximum">; officialId?: string }> {
-  let authorizedSource: string | undefined;
+  prepared: Awaited<ReturnType<typeof prepareGrading>>): Promise<{ result: Omit<ExamResult, "total" | "maximum">; officialId?: string }> {
+  const { problemFiles, savedText, original, transcribe, official, provided } = prepared;
+  const authorizedSource = official?.row.id ?? original?.row.id;
   async function ask<T>(format: AiFormat<T>, context: object, attachments: AiGradeInput["attachments"]) {
     await guard();
     if (authorizedSource && !await problemBankActive(db, authorizedSource)) throw new AiProviderError(409, "문제은행 자료의 이용 상태가 변경되었습니다.", "AI_REFERENCE_CHANGED");
@@ -31,16 +42,10 @@ export async function gradeWithRubric(db: D1Database, provider: GradingProvider,
     meter(response.usage);
     return response.result;
   }
-  const problemFiles = input.attachments.filter(file => file.role === "problem" || file.role === "mixed");
-  const original = originalPdfSha256 && !item.exam.problemText ? await matchOriginalPdf(db, originalPdfSha256) : null;
-  const extracted = !original && problemFiles.length ? await ask(transcriptionFormat, { problemText: item.exam.problemText ?? "", selectedType: item.exam.examType }, problemFiles) : null;
-  const problemText = original?.document.problemText ?? extracted?.text ?? item.exam.problemText ?? "";
+  const extracted = transcribe ? await ask(transcriptionFormat, { problemText: savedText || undefined, selectedType: item.exam.examType }, problemFiles) : null;
+  const problemText = original?.document.problemText ?? extracted?.text ?? savedText;
   // Transcription can omit a condition while reporting confidence. Require the saved original text for an exact match.
-  const match = original ?? await matchProblem(db, problemText, !extracted);
-  const provided = item.exam.items.some(entry => entry.criteria.trim()) || input.attachments.some(file => file.role === "rubric");
-  const official = !provided && match.match === "EXACT" && (!item.exam.items.length || (item.exam.items.length === match.document.items.length && item.exam.items.every(entry =>
-    match.document.items.some(reference => reference.itemId === entry.id && reference.maxScore === entry.maxScore && reference.label === entry.label)))) ? match : null;
-  authorizedSource = official?.row.id ?? original?.row.id;
+  const match = prepared.match ?? await matchProblem(db, problemText, false);
   const typeHint = item.exam.examType ?? official?.document.examType ?? extracted?.examType;
   const sourceFiles = problemFiles.filter(file => file.role === "problem");
   const rubricFiles = input.attachments.filter(file => file.role === "rubric");
@@ -52,7 +57,8 @@ export async function gradeWithRubric(db: D1Database, provider: GradingProvider,
     part.itemId === entry.id && part.maxScore === entry.maxScore && part.label === entry.label)))) throw badResult();
   const examType = item.exam.examType ?? plan.examType;
   const context = { problemText, examType, typeGuidance: examTypes[examType].guidance, rubric: plan.items, figures: official?.document.figures,
-    answerText: item.answerText ?? "", studentQuestion: item.question, itemStructure: item.exam.items.map(({ id, parentId }) => ({ id, parentId })) };
+    answerText: item.answerText || undefined, studentQuestion: item.question || undefined,
+    itemStructure: item.exam.items.some(entry => entry.parentId) ? item.exam.items.map(({ id, parentId }) => ({ id, parentId })) : undefined };
   const assessed = await ask(assessmentFormat, context, input.attachments);
   if (assessed.items.length !== plan.items.length || new Set(assessed.items.map(entry => entry.itemId)).size !== assessed.items.length) throw badResult();
   const items: ItemFeedback[] = plan.items.map(entry => {
@@ -71,7 +77,7 @@ export async function gradeWithRubric(db: D1Database, provider: GradingProvider,
       evidence: evidence.length > 6000 ? `${evidence.slice(0, 5999)}…` : evidence, feedback: evaluated.feedback.trim() || "기준별 평가 근거를 확인하세요.",
       solution: [entry.solution, ...entry.alternatives.map(solution => `대안 풀이: ${solution}`)].join("\n\n"), uncertainty: evaluated.uncertainty, criteriaAwards };
   });
-  const checked = await ask(verificationFormat, { ...context, provisionalAssessment: assessed.items }, input.attachments);
+  const checked = await ask(verificationFormat, { ...context, provisionalAssessment: assessed.items, questionResponse: assessed.questionResponse || undefined }, input.attachments);
   const issues = [...(extracted?.issues ?? []), ...(extracted?.hasUnrepresentedVisuals ? ["문제의 그림 또는 지면 조건을 확인해야 합니다."] : []),
     ...plan.issues, ...assessed.uncertainties, ...assessed.items.flatMap(row => row.uncertainty ? [row.uncertainty] : []), ...checked.issues,
     ...(items.some(row => row.criteriaAwards?.some(award => award.error === "unreadable")) ? ["답안의 판독이 어려운 부분이 있습니다."] : []),

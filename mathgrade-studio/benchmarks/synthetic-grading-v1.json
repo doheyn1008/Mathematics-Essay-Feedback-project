@@ -1,0 +1,200 @@
+{
+  "schemaVersion": 1,
+  "origin": "synthetic",
+  "problems": [
+    {
+      "id": "quadratic-min",
+      "examType": "high_school",
+      "problem": "실수 x에 대해 x²−4x+7의 최솟값과 이를 만드는 x를 근거와 함께 구하시오.",
+      "solution": "완전제곱하면 (x−2)²+3이다. 제곱항이 0인 x=2에서 3이 최솟값이다.",
+      "alternatives": [
+        "도함수 2x−4의 부호가 x=2에서 음에서 양으로 바뀌므로 전역 최솟값을 얻는다."
+      ],
+      "criteria": [
+        {
+          "id": "method",
+          "title": "풀이 방법",
+          "points": 4,
+          "description": "완전제곱 또는 동등하게 타당한 방법을 설정한다."
+        },
+        {
+          "id": "bound",
+          "title": "전역성 근거",
+          "points": 3,
+          "description": "정의역 전체에서 하한 또는 최소임을 근거로 보인다."
+        },
+        {
+          "id": "answer",
+          "title": "값과 달성점",
+          "points": 3,
+          "description": "최솟값 3과 이를 만드는 x=2를 정확히 제시한다."
+        }
+      ],
+      "cases": [
+        {
+          "id": "q-correct",
+          "kind": "correct",
+          "answer": "(x−2)²+3이고 제곱은 항상 0 이상이다. x=2에서 등호이므로 최솟값은 3이다.",
+          "scores": [
+            4,
+            3,
+            3
+          ],
+          "rationale": "완전제곱, 하한, 등호점이 모두 타당하다."
+        },
+        {
+          "id": "q-partial",
+          "kind": "partial",
+          "answer": "식을 (x−2)²+3으로 바꾸었다.",
+          "scores": [
+            4,
+            0,
+            0
+          ],
+          "rationale": "식 변형은 정확하나 하한과 결론을 진술하지 않았다."
+        },
+        {
+          "id": "q-arithmetic",
+          "kind": "calculation",
+          "answer": "완전제곱과 x=2를 구했다. (x−2)²+3은 3 이상이고 x=2에서 등호다. 마지막으로 4−8+7=2라고 계산해 최솟값을 2로 적었다.",
+          "scores": [
+            4,
+            3,
+            0
+          ],
+          "rationale": "독립적으로 옳은 방법과 하한을 인정하고 최종 계산만 감점한다."
+        },
+        {
+          "id": "q-gap",
+          "kind": "logic",
+          "answer": "(x−2)²+3이고 x=2를 대입하면 3이므로 최솟값이다.",
+          "scores": [
+            4,
+            0,
+            3
+          ],
+          "rationale": "정확한 식과 결과는 있으나 한 점 대입만으로 전역 최소라고 결론 내렸다."
+        },
+        {
+          "id": "q-wrong",
+          "kind": "wrong",
+          "answer": "이차항이 양수이므로 위쪽으로 갈수록 작아진다. x=0에서 최솟값 7이다.",
+          "scores": [
+            0,
+            0,
+            0
+          ],
+          "rationale": "방향, 방법과 결과가 모두 틀렸다."
+        },
+        {
+          "id": "q-alternative",
+          "kind": "alternative",
+          "answer": "도함수는 2x−4다. x<2에서는 음수, x>2에서는 양수라 2까지 감소하고 이후 증가한다. x=2에서 값은 3이다.",
+          "scores": [
+            4,
+            3,
+            3
+          ],
+          "rationale": "도함수의 부호로 전역 최소와 달성점을 확인했다."
+        }
+      ]
+    },
+    {
+      "id": "consecutive-even",
+      "examType": "essay",
+      "problem": "임의의 정수 n에 대해 n(n+1)이 짝수임을 증명하시오.",
+      "solution": "n이 짝수면 n에서, 홀수면 n+1에서 인수 2를 얻는다. 어느 경우든 곱은 2의 배수다.",
+      "alternatives": [
+        "n²+n ≡ n+n ≡ 0 (mod 2)를 보인다. 정수의 제곱은 원래 정수와 나머지가 같다."
+      ],
+      "criteria": [
+        {
+          "id": "strategy",
+          "title": "짝홀성 또는 합동 전략",
+          "points": 3,
+          "description": "짝홀 구분이나 법 2의 합동을 올바르게 설정한다."
+        },
+        {
+          "id": "coverage",
+          "title": "모든 정수에 대한 근거",
+          "points": 4,
+          "description": "각 짝홀 경우에서 2의 배수임을 보이면 2점씩, 동등한 일반 명제를 증명하면 4점을 준다."
+        },
+        {
+          "id": "conclusion",
+          "title": "증명 결론",
+          "points": 3,
+          "description": "n(n+1)이 모든 정수에서 2의 배수라는 결론을 명시한다."
+        }
+      ],
+      "cases": [
+        {
+          "id": "e-correct",
+          "kind": "correct",
+          "answer": "n이 짝수면 n이 2의 배수다. n이 홀수면 n+1이 2의 배수다. 두 경우를 합치면 모든 정수 n에서 곱이 짝수다.",
+          "scores": [
+            3,
+            4,
+            3
+          ],
+          "rationale": "두 경우와 결론이 완전하다."
+        },
+        {
+          "id": "e-partial",
+          "kind": "partial",
+          "answer": "짝수 n=2k이면 n(n+1)=2k(2k+1)이므로 짝수다. 홀수인 경우는 아직 못 풀었다.",
+          "scores": [
+            3,
+            2,
+            0
+          ],
+          "rationale": "분류와 짝수 경우는 타당하나 홀수 경우와 전체 결론이 없다."
+        },
+        {
+          "id": "e-arithmetic",
+          "kind": "calculation",
+          "answer": "n=2k이면 첫 인수가, n=2k+1이면 두 번째 인수가 2k+2라서 각각 2의 배수다. 예를 들어 n=3이면 3×4=12가 아니라 13이므로 모든 경우의 짝수 결론을 보류한다.",
+          "scores": [
+            3,
+            4,
+            0
+          ],
+          "rationale": "일반 근거는 성립하나 예시 곱셈 실수로 요구한 결론을 철회했다."
+        },
+        {
+          "id": "e-gap",
+          "kind": "logic",
+          "answer": "짝수와 홀수로 나눈다. 짝수 n이면 곱이 짝수다. 홀수도 비슷하므로 모든 정수에서 곱은 짝수다.",
+          "scores": [
+            3,
+            2,
+            3
+          ],
+          "rationale": "홀수 경우가 독립적으로 누락됐다. 맞는 결론과 온전한 짝수 경우는 인정한다."
+        },
+        {
+          "id": "e-wrong",
+          "kind": "wrong",
+          "answer": "n은 항상 홀수라서 n과 n+1의 곱은 홀수다.",
+          "scores": [
+            0,
+            0,
+            0
+          ],
+          "rationale": "정수의 범위와 홀짝 규칙 및 결론이 모두 틀렸다."
+        },
+        {
+          "id": "e-alternative",
+          "kind": "alternative",
+          "answer": "법 2에서 n은 0 또는 1이라 n²≡n이다. 따라서 n(n+1)≡n²+n≡2n≡0이므로 모든 정수 n에서 곱은 짝수다.",
+          "scores": [
+            3,
+            4,
+            3
+          ],
+          "rationale": "두 나머지에서의 항등식이 일반 증명을 성립시킨다."
+        }
+      ]
+    }
+  ]
+}

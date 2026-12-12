@@ -72,9 +72,11 @@ export async function reserveAiAttempt(db: D1Database, item: ExamSubmission, act
     (VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)),
   admission AS (SELECT r.*, CASE
     WHEN p.paused = 1 THEN 'AI_PAUSED'
+    WHEN EXISTS (SELECT 1 FROM product_closed_accounts WHERE user_id IN (r.actor,r.student,r.payer)) THEN 'REVISION_CONFLICT'
     WHEN NOT EXISTS (SELECT 1 FROM product_submissions s WHERE s.id = r.submission AND s.revision = r.revision
       AND (s.class_id IS NULL OR EXISTS (SELECT 1 FROM product_classes c JOIN product_members m ON m.class_id = c.id
         WHERE c.id = s.class_id AND m.user_id = r.actor AND json_extract(c.data, '$.archivedAt') IS NULL
+        AND (m.role='teacher' OR (m.role='student' AND r.actor=r.student))
         AND json_extract(c.data, '$.billingTeacherId') = r.payer))
       AND (s.assignment_id IS NULL OR EXISTS (SELECT 1 FROM product_assignments a WHERE a.id = s.assignment_id
         AND json_extract(a.data, '$.cancelledAt') IS NULL))) THEN 'REVISION_CONFLICT'
@@ -83,6 +85,8 @@ export async function reserveAiAttempt(db: D1Database, item: ExamSubmission, act
     WHEN r.funding = 'trial' AND (NOT EXISTS (SELECT 1 FROM product_phone_trials WHERE user_id = r.payer AND used_submission_id IS NULL)
       OR EXISTS (SELECT 1 FROM product_ai_attempts WHERE payer_id = r.payer AND funding = 'trial' AND outcome IS NULL AND lease_until > r.started)) THEN 'USAGE_LIMIT_REACHED'
     WHEN r.funding = 'entitlement' AND NOT EXISTS (SELECT 1 FROM product_entitlements WHERE user_id = r.payer AND status = 'active'
+      AND CASE WHEN EXISTS (SELECT 1 FROM product_submissions s WHERE s.id=r.submission AND s.class_id IS NOT NULL)
+        THEN plan='teacher' ELSE plan IN ('personal_basic','personal_premium') END
       AND (expires_at IS NULL OR expires_at > r.started) AND used + (SELECT COUNT(*) FROM product_ai_attempts
         WHERE payer_id = r.payer AND funding = 'entitlement' AND outcome IS NULL AND lease_until > r.started) < analysis_limit) THEN 'USAGE_LIMIT_REACHED'
     WHEN (SELECT COUNT(*) FROM product_ai_attempts WHERE day = r.day AND (student_id = r.student OR actor_id = r.student)) >= p.user_daily_limit

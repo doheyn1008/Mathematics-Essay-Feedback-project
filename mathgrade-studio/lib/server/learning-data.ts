@@ -3,6 +3,7 @@ import type { ExamSubmission, FeedbackVersion } from "../product-types";
 import { canonicalProblem } from "./problem-bank";
 import { tokenHash } from "./product-login";
 import { HttpError, requireText } from "./validation";
+import { redactDirectIdentifiers } from "./learning-privacy";
 
 const policyVersion = "qed-ai-improvement-2026-11-v1";
 const purposes = ["training", "evaluation"] as const;
@@ -63,10 +64,7 @@ export function redactLearningText(text: string, names: string[]) {
   for (const name of names.map(value => value.normalize("NFC").trim()).filter(value => value.length >= 2)) {
     redacted = redacted.replaceAll(name, "[가림]");
   }
-  return redacted.replace(/[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.[\p{L}]{2,}/gu, "[가림]")
-    .replace(/\b\d{6}[\s-]?\d{7}\b/g, "[가림]")
-    .replace(/(?:\+82[\s-]?|\b0)1[016789][\s.-]?\d{3,4}[\s.-]?\d{4}\b/g, "[가림]")
-    .replace(/\b0(?:2|[3-6][1-5])[\s.-]?\d{3,4}[\s.-]?\d{4}\b/g, "[가림]");
+  return redactDirectIdentifiers(redacted);
 }
 
 export async function curateLearningCandidate(db: D1Database, body: Record<string, unknown>, owner: string) {
@@ -94,10 +92,12 @@ export async function curateLearningCandidate(db: D1Database, body: Record<strin
   ]);
   if (!consent || !aiRow) throw new HttpError(409, "현재 버전의 목적별 동의와 동일 제출 자료에 대한 선행 AI 첨삭이 필요합니다.");
   const ai = JSON.parse(aiRow.data) as FeedbackVersion;
+  const teacherItems = new Map(teacher.result.items.map(item => [item.itemId, item]));
+  if (teacherItems.size !== ai.result.items.length || ai.result.items.some(item => teacherItems.get(item.itemId)?.maxScore !== item.maxScore)) {
+    throw new HttpError(409, "AI 첨삭과 선생님 첨삭의 문항 ID 및 배점이 일치하는 자료만 학습 후보로 등록할 수 있습니다.", "LEARNING_RUBRIC_MISMATCH");
+  }
   const names = [submission.studentName, teacher.authorName, profile?.display_name ?? ""];
-  const scores = (version: FeedbackVersion) => version.result.items.map(({ itemId, score, maxScore }, index) => ({
-    item: ai.result.items.findIndex(item => item.itemId === itemId) + 1 || index + 1, score, maxScore,
-  }));
+  const scores = (items: FeedbackVersion["result"]["items"]) => items.map(({ score, maxScore }, index) => ({ item: index + 1, score, maxScore }));
   const rightsUntil = body.rightsUntil === undefined || body.rightsUntil === "" ? null : requireText(body.rightsUntil, "이용 종료 시각(UTC ISO 8601)", 24);
   if (rightsUntil && (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(rightsUntil) || !Number.isFinite(Date.parse(rightsUntil)) ||
     new Date(rightsUntil).toISOString() !== rightsUntil || rightsUntil <= new Date().toISOString())) throw new HttpError(400, "유효한 이용 종료 시각을 입력하세요.");
@@ -109,15 +109,18 @@ export async function curateLearningCandidate(db: D1Database, body: Record<strin
     rightsUntil, sourceKey, problem: redactLearningText(requireText(body.redactedProblem, "검토된 문제 텍스트", 16000), names),
     answer: redactLearningText(requireText(body.redactedAnswer, "검토된 답안 텍스트", 16000), names),
     correction: redactLearningText(requireText(body.redactedCorrection, "검토된 수정 근거", 12000), names),
-    aiScores: scores(ai), teacherScores: scores(teacher),
+    aiScores: scores(ai.result.items), teacherScores: scores(ai.result.items.map(item => teacherItems.get(item.itemId)!)),
   };
   const id = crypto.randomUUID();
   const inserted = await db.prepare(`INSERT OR IGNORE INTO product_learning_candidates
     (id,submission_id,ai_version_id,teacher_version_id,consent_id,purpose,group_hash,rights_evidence,data,approved_by,approved_at)
     SELECT ?,c.submission_id,?,?,c.id,c.purpose,?,?,?,?,? FROM product_learning_consents c
-    WHERE c.id=? AND ${active} AND NOT EXISTS (SELECT 1 FROM product_learning_groups other WHERE other.key IN (?,?) AND other.purpose!=?)`)
+    WHERE c.id=? AND ${active} AND NOT EXISTS (SELECT 1 FROM product_learning_groups other WHERE other.key IN (?,?) AND other.purpose!=?)
+      AND NOT EXISTS (SELECT 1 FROM product_learning_candidates prior
+        WHERE (prior.purpose<>c.purpose AND (prior.group_hash=? OR json_extract(prior.data,'$.sourceKey')=?))
+          OR (json_extract(prior.data,'$.problem')=? AND (prior.purpose<>c.purpose OR json_extract(prior.data,'$.answer')=?)))`)
     .bind(id, ai.id, teacher.id, groupHash, requireText(body.rightsEvidence, "목적별 이용 허락 내부 근거", 2000), JSON.stringify(data), owner,
-      new Date().toISOString(), consent.id, policyVersion, groupHash, sourceKey, kind).run();
+      new Date().toISOString(), consent.id, policyVersion, groupHash, sourceKey, kind, groupHash, sourceKey, data.problem, data.answer).run();
   if (!inserted.meta.changes) throw new HttpError(409, "동의 변경, 중복 첨삭 또는 다른 목적에 이미 배정된 문제군을 확인하세요.");
   return { id, purpose: kind };
 }
@@ -132,7 +135,12 @@ export async function exportLearningData(db: D1Database, body: Record<string, un
     ORDER BY l.id LIMIT 21`).bind(kind, after, policyVersion, new Date().toISOString()).all<{ id: string; group_hash: string; data: string }>();
   const page = rows.results.slice(0, 20);
   return { schemaVersion: "qed-grading-correction-v1", purpose: kind, next: rows.results.length > 20 ? page.at(-1)?.id : null,
-    records: page.map(row => { const { rightsUntil: _rights, sourceKey: _key, ...fields } = JSON.parse(row.data); return { group: row.group_hash, ...fields }; }) };
+    records: page.map(row => {
+      const { schemaVersion, examType, problem, answer, correction, aiScores, teacherScores } = JSON.parse(row.data);
+      return { schemaVersion, purpose: kind, group: row.group_hash, examType,
+        problem: redactDirectIdentifiers(problem), answer: redactDirectIdentifiers(answer), correction: redactDirectIdentifiers(correction),
+        aiScores, teacherScores };
+    }) };
 }
 
 export async function removeLearningCandidate(db: D1Database, id: string) {

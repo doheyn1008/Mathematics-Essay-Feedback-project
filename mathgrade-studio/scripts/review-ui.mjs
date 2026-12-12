@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { resolve, extname, relative, isAbsolute, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import assert from 'node:assert/strict';
 const { chromium } = await import(pathToFileURL(process.env.QED_PLAYWRIGHT_MODULE).href);
 const root = resolve('dist-preview');
 const output = resolve('ui-review');
@@ -22,7 +23,7 @@ const server = createServer(async (req, res) => {
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const base = `http://127.0.0.1:${server.address().port}`;
 const browser = await chromium.launch({ headless: true, executablePath: process.env.QED_CHROMIUM_EXECUTABLE });
-const report = { pages: [], errors: [] };
+const report = { pages: [], errors: [], syntheticFlows: [] };
 async function capture(page, name, fullPage = true) {
   await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(1000);
@@ -42,6 +43,7 @@ async function capture(page, name, fullPage = true) {
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 1100 }, deviceScaleFactor: 1 });
   page.on('pageerror', error => report.errors.push(error.message));
+  await page.route('**/*', route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
   await page.goto(base, { waitUntil: 'networkidle' });
   await page.locator('.qed-skip').focus();
   await page.keyboard.press('Enter');
@@ -83,6 +85,26 @@ try {
   }
   await page.goto(base, { waitUntil: 'networkidle' });
   report.reducedMotion = await page.evaluate(() => ({ animations: document.getAnimations().length, feedbackTransform: getComputedStyle(document.querySelector('.qed-feedback')).transform, trackDisplay: getComputedStyle(document.querySelector('.qed-scroll-track')).display }));
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(base + '/workspace?demo=1', { waitUntil: 'networkidle' });
+    await page.getByLabel('예시 체험 계정 전환').selectOption('personal');
+    await page.getByRole('button', { name: '사진으로 답안 제출' }).click();
+    const title = '합성 통합 검증 ' + width;
+    await page.getByLabel('시험 이름').fill(title);
+    await page.getByLabel('문제 텍스트').fill('실수 x에서 x²+1의 최솟값을 구하시오.');
+    await page.getByLabel('답안 텍스트').fill('x²은 0 이상이고 x=0에서 0이므로 최솟값은 1이다.');
+    await page.getByRole('button', { name: '시험 답안 제출' }).click();
+    await page.getByRole('heading', { name: title, exact: true }).waitFor();
+    await page.getByText('현재 AI 첨삭을 요청할 수 없습니다. 제출 자료는 저장되었습니다.').waitFor();
+    await page.getByRole('tab', { name: '제출 자료' }).click();
+    await page.getByText('x²은 0 이상이고 x=0에서 0이므로 최솟값은 1이다.', { exact: true }).and(page.locator('span')).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'AI 첨삭 요청' }).count(), 0);
+    const status = await page.evaluate(async () => (await fetch('/api/product/account/points/purchase', { method: 'POST' })).status);
+    assert.equal(status, 503);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    report.syntheticFlows.push({ width, saved: true, aiDisabled: true, purchaseStatus: status });
+  }
 } finally {
   await writeFile(resolve(output, 'report.json'), JSON.stringify(report, null, 2));
   await browser.close(); server.close();
