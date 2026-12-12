@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import "katex/dist/katex.min.css";
+import "./product.css";
+import "./qed-theme.css";
 import { SiteFooter } from "@/components/site-footer";
 
 export const metadata: Metadata = {

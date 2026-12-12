@@ -1,0 +1,7 @@
+#qed-preview-root { display: flex; flex-direction: column; min-height: 100dvh; }
+.qed-preview-notice { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px 16px; padding: 8px 18px; border-bottom: 1px solid #d4e2f4; background: #edf4fd; color: #16345a; font-size: 12px; line-height: 1.6; flex-shrink: 0; }
+.qed-preview-notice a { text-decoration: underline; text-underline-offset: 3px; white-space: nowrap; font-weight: 600; }
+#qed-preview-root:has(.p-workspace) { height: 100dvh; overflow: hidden; }
+#qed-preview-root > .site-content:has(.p-workspace) { display: flex; min-height: 0; flex: 1; }
+#qed-preview-root > .site-content > .p-workspace { height: 100%; width: 100%; }
+@media print { .qed-preview-notice { display: none; } }
