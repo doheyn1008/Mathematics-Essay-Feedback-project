@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { PDFDocument } from 'pdf-lib';
 import { standaloneRequest } from '../lib/worker-ingress.mjs';
+import { loadProblems, scoreObservations } from '../benchmarks/grading-benchmark.mjs';
 
 const appDir = fileURLToPath(new URL('..', import.meta.url));
 const scratch = await mkdtemp(join(tmpdir(), 'mathgrade-product-backend-'));
@@ -342,11 +343,22 @@ test('official problem bank retrieves an exact rubric, keeps altered constants i
   assert.equal(f.sqlite.prepare('SELECT COUNT(*) AS total FROM product_problem_fts').get().total, 0);
 });
 
-test('synthetic grading benchmark replays 12 reviewed scoring cases through the OpenAI request and persistence path', async t => {
-  const corpus = JSON.parse(await readFile(new URL('../benchmarks/synthetic-grading-v1.json', import.meta.url), 'utf8'));
-  assert.equal(corpus.origin, 'synthetic');
+test('synthetic benchmark replays 40 cases through the grading API and scores the reloaded results', async t => {
+  const problems = await loadProblems();
+  // Fixed provider responses, independent of the expected scores used by the evaluator.
+  // Non-full-credit cases specify each awarded score. Return criteria out of order.
+  const replies = {
+    'q-partial': [4,0,0], 'q-arithmetic': [4,3,0], 'q-gap': [4,0,3], 'q-wrong': [0,0,0],
+    'e-partial': [3,2,0], 'e-arithmetic': [3,4,0], 'e-gap': [3,2,3], 'e-wrong': [0,0,0],
+    'd-invalid': [2,3,0], 'd-partial': [2,0,0], 'd-gap': [2,3,0], 'd-calc': [2,0,5], 'd-wrong': [0,0,0],
+    'r-partial': [2,0,0], 'r-gap': [4,0,2], 'r-calc': [4,2,0], 'r-wrong': [0,0,0],
+    'p-partial': [3,2,0], 'p-gap': [0,0,2], 'p-calc': [3,5,0], 'p-wrong': [0,0,0],
+    'a-invalid': [2,0,4], 'a-partial': [2,4,0], 'a-gap': [2,0,0], 'a-calc': [2,4,2],
+  };
+  const observations = [];
   const f = fixture(t);
-  await f.register('student', 'personal', true);
+  await f.register('student', 'personal');
+  f.grant('student', 'personal_basic', 40);
   turnOnGradingV2(f);
   runtime.AI_GRADING_PROVIDER = 'openai';
   runtime.OPENAI_MODEL = 'gpt-6-luna';
@@ -356,40 +368,83 @@ test('synthetic grading benchmark replays 12 reviewed scoring cases through the 
   let current;
   const upstream = gradedStages(t, {
     request(form, input) {
-      if (form === 'qed_criterion_assessment') assert.equal(input.answerText, current.case.answer);
+      assert.equal(input.answerText, current.case.answer);
+      assert.equal(input.problemText, current.problem.problem);
+      assert.deepEqual(input.rubric[0].criteria, current.problem.criteria);
+      assert.ok(!JSON.stringify(input).includes(current.case.rationale) || form === 'qed_assessment_verification');
+      if (form === 'qed_assessment_verification') {
+        assert.deepEqual(input.provisionalAssessment[0].awards, current.awards);
+      }
     },
     transform(form, value) {
       if (form !== 'qed_criterion_assessment') return value;
       const awards = current.problem.criteria.map(({ id, points }, index) => {
-        const score = current.case.scores[index];
+        const score = replies[current.case.id]?.[index] ?? points;
         assert.ok(score >= 0 && score <= points);
         return { criterionId:id, score, evidence:current.case.rationale,
           error:score === points ? 'none' : current.case.kind === 'calculation' ? 'calculation'
-            : current.case.kind === 'logic' ? 'logic' : current.case.kind === 'wrong' ? 'concept' : score ? 'none' : 'missing' };
+            : current.case.kind === 'logic' ? 'logic' : ['wrong', 'invalid-counterexample'].includes(current.case.kind) ? 'concept' : score ? 'none' : 'missing' };
       });
-      return { ...value, items: [{ ...value.items[0], awards }] };
+      current.awards = awards.reverse();
+      return { ...value, items: [{ ...value.items[0], awards: current.awards }] };
     },
   }, mockOpenAI);
-  const kinds = new Set();
-  for (const problem of corpus.problems) {
+  for (const problem of problems) {
     const registered = await f.call('/api/admin/problem-bank', 'owner', {
       title:problem.id, examType:problem.examType, problemText:problem.problem, sourceUrl:'https://example.test/synthetic',
-      sourceVersion:'synthetic-v1', rightsEvidence:'자체 제작 합성 자료', confirmOfficial:true, confirmAiRights:true,
+      sourceVersion:'synthetic-v2', rightsEvidence:'자체 제작 합성 자료', confirmOfficial:true, confirmAiRights:true,
       items:[{ itemId:'q1', label:'1번', maxScore:10, solution:problem.solution, alternatives:problem.alternatives, criteria:problem.criteria }],
     }, { email:runtime.ADMIN_OWNER_EMAIL });
     assert.equal(registered.status, 201, JSON.stringify(registered.value));
     for (const entry of problem.cases) {
       current = { problem, case:entry };
-      kinds.add(entry.kind);
       const submission = await personalAnswer(f, entry.id, entry.answer, { problemText:problem.problem });
-      const { result } = (await f.ok(`submissions/${submission.id}/analyze`, 'student', {revision:1})).submission.latestVersion;
+      const analyzed = await f.ok(`submissions/${submission.id}/analyze`, 'student', {revision:1});
+      const { result } = (await f.ok(`submissions/${submission.id}`, 'student')).submission.latestVersion;
+      assert.deepEqual(result, analyzed.submission.latestVersion.result, entry.id);
       assert.equal(result.grading.rubricSource, 'official');
-      assert.equal(result.total, entry.scores.reduce((sum, score) => sum + score, 0), entry.id);
-      assert.deepEqual(result.items[0].criteriaAwards.map(award => award.score), entry.scores, entry.id);
+      assert.equal(result.grading.verification, 'verified');
+      assert.equal(result.grading.examType, problem.examType);
+      assert.ok(result.items[0].solution.startsWith(problem.solution));
+      assert.deepEqual(result.items[0].criteriaAwards.map(({ criterionId, score, evidence, error }) =>
+        ({ criterionId, score, evidence, error })), current.awards.toReversed(), entry.id);
+      observations.push({ id: entry.id, result });
     }
   }
-  assert.deepEqual([...kinds].sort(), ['alternative','calculation','correct','logic','partial','wrong']);
-  assert.equal(upstream.callCount(), 24);
+  const report = scoreObservations(problems, observations);
+  assert.deepEqual(report.differences, []);
+  assert.equal(report.all.exactCriteria, 40);
+  assert.equal(upstream.callCount(), 80);
+  assert.equal((await f.ok('state', 'student')).entitlement.used, 40);
+});
+
+test('malformed provider awards are rejected before verification and leave no saved grade or debit', async t => {
+  const f = fixture(t);
+  await f.register('student', 'personal', true);
+  turnOnGradingV2(f);
+  const mutations = {
+    duplicate: awards => { awards[1].criterionId = awards[0].criterionId; },
+    unknown: awards => { awards[1].criterionId = 'unregistered'; },
+    absent: awards => awards.pop(),
+    unearned: awards => { awards[0].error = 'missing'; },
+    negative: awards => { awards[0].score = -1; },
+  };
+  let mutate;
+  const upstream = gradedStages(t, { transform(form, value) {
+    if (form === 'qed_criterion_assessment') mutate(value.items[0].awards);
+    return value;
+  } }, mockOpenAI);
+  for (const [name, change] of Object.entries(mutations)) {
+    mutate = change;
+    const submission = await personalAnswer(f, `malformed-${name}`, 'P(x)=(x−2)²이므로 최솟값은 0이다.');
+    const path = `submissions/${submission.id}`;
+    const response = await f.call(`${path}/analyze`, 'student', { revision: 1 });
+    assert.equal(response.status, 502, name);
+    assert.equal(response.value.code, 'AI_INVALID_RESPONSE', name);
+    assert.equal((await f.ok(path, 'student')).submission.latestVersion, null, name);
+  }
+  assert.equal(upstream.callCount(), 2 * Object.keys(mutations).length);
+  assert.equal((await f.ok('state', 'student')).entitlement.used, 0);
 });
 
 test('v2 stores full credit at the exact official maximum on either side of a rounding boundary', async t => {
@@ -813,7 +868,9 @@ for (const fixedLength of [false, true]) {
       }, { highWaterMark: 0 }),
     };
     const previous = globalThis.FixedLengthStream;
-    if (fixedLength) globalThis.FixedLengthStream = class extends TransformStream { constructor(_length) { super(); } };
+    if (fixedLength) globalThis.FixedLengthStream = class extends TransformStream {
+      constructor(length) { super(); assert.ok(Number.isSafeInteger(length) && length > 0); }
+    };
     else delete globalThis.FixedLengthStream;
     t.after(() => { if (previous) globalThis.FixedLengthStream = previous; else delete globalThis.FixedLengthStream; });
     const deadline = new AbortController();

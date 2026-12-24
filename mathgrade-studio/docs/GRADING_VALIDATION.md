@@ -2,11 +2,45 @@
 
 ## 합성 채점 벤치마크
 
-`benchmarks/synthetic-grading-v1.json`은 직접 작성한 문제 2개와 답안 12개로 구성합니다. 문제마다 정답, 부분 정답, 계산 실수, 논리적 비약, 오답, 대안 풀이 하나씩을 포함합니다. 문항의 배점과 기준별 기대 점수, 점수 근거를 고정했습니다. 테스트 전용 `synthetic` 코퍼스이며 운영 제출·학습 후보에는 적재하지 않습니다.
+v2는 [기존 2문항·12답안](../benchmarks/synthetic-grading-v1.json)과 [직접 작성한 4문항·28답안](../benchmarks/synthetic-grading-v2-additions.json)을 합친 6문항·40답안입니다. 각 문항은 10점이며 기준 3개, 모범 답안, 대안 풀이, 기준별 기대 점수와 판정 근거를 갖습니다. 이 자료는 합성 회귀 테스트 전용이며 운영 제출·학습 후보에는 적재하지 않습니다.
 
-`npm test`는 OpenAI Responses 요청, 구조화 응답 파싱, 기준별 점수 합산, 검증 단계, 결과 저장을 가상 응답과 격리된 SQLite로 확인합니다. 이 재생 테스트는 애플리케이션의 일관성을 검증합니다. 모델 자체의 정확도는 별도로 측정해야 합니다.
+| 영역 | 판별하려는 차이 |
+| --- | --- |
+| 이차함수 최솟값·연속 정수 곱 | 한 점 대입과 전역성, 짝수 한 경우와 모든 정수에 대한 증명 |
+| 도함수와 극값 | 가정을 만족하는 반례와 극솟값을 갖는 잘못된 반례, 근방과 두 고정점의 차이 |
+| 무리방정식 | 제곱한 식의 후보와 검산을 통과한 원래 방정식의 해 |
+| 비복원 추출 | 우연히 맞은 결론과 두 순서를 모두 고려한 풀이, 덧셈 실수 |
+| 정적분과 넓이 | 정적분이 0인 반례와 가정을 위반한 반례, 부호와 실제 넓이 |
 
-차후 승인된 채점 결과가 있을 때 관측 JSONL의 각 줄에 `{"id":"q-correct","scores":[4,3,3]}`처럼 기준 순서대로 점수를 기록합니다. `node benchmarks/score-grading.mjs OBSERVATIONS.jsonl`은 전체와 유형별 기준 완전 일치, 총점 1점 이내, 기준·총점 MAE와 평균 편향을 출력합니다. 12건 전부가 필요하며 중복·누락·범위 밖 점수는 거절합니다. 이 명령 자체는 API를 호출하지 않습니다.
+### 자동 회귀 검사
+
+`npm test`는 모의 OpenAI Responses 공급자와 격리된 SQLite에서 문제은행 등록, 학생 답안 제출, 분석, 독립 검증과 결과 재조회를 실행합니다. 모의 응답은 기대 점수와 별도로 고정하고 기준 순서를 뒤집습니다. 저장한 결과에서 기준 ID에 맞게 점수·오류·근거가 복원되고 총점과 사용 횟수가 일치하는지 확인합니다. 이 검사는 채점 인터페이스를 검증합니다. 실제 모델의 정확도는 측정하지 않습니다.
+
+### 별도 관측값으로 채점 품질 비교
+
+동일한 합성 답안에 대해 사용이 승인된 관측값을 UTF-8 JSONL로 준비합니다. 줄마다 아래 두 형식 중 하나를 사용합니다.
+
+- `{"id":"d-invalid","scores":[2,3,0]}`처럼 문항의 기준 순서대로 점수를 기록합니다.
+- `id`와 `result`를 함께 기록할 때는 `result`에 제출 조회 응답의 `submission.latestVersion.result` 객체를 넣습니다. 단일 문항 `q1`의 기준 ID와 배점, 점수 합과 총점을 검사합니다. 출력에는 답안이나 첨삭 원문이 포함되지 않습니다.
+
+```sh
+# v2 전체 40건
+npm run benchmark:grading -- OBSERVATIONS.jsonl
+# 기준 한 개라도 기대 점수와 다르면 보고서 출력 후 종료 코드 1
+npm run benchmark:grading -- --strict OBSERVATIONS.jsonl
+# 기존 v1 자료 12건 전용
+node benchmarks/score-grading.mjs OBSERVATIONS.jsonl
+```
+
+누락·중복·알 수 없는 ID나 범위 밖 점수는 거절합니다. 명령은 외부 API를 호출하지 않습니다. 문제나 기준을 변경한 경우 이전 관측값을 재사용하지 않습니다.
+
+전체, 답안 유형별, 문항별로 기준 완전 일치 건수와 총점 오차 1점 이내 건수, 총점·기준별 평균 절대 오차(MAE), 평균 편향(관측−기대), 잘못 부여한 만점(`falseFullCredit`)과 놓친 만점(`missedFullCredit`)을 봅니다. 총점이 같아도 감점한 기준이 다르면 `differences`에 기록합니다. 예를 들어 `r-gap`의 기대값은 [4,0,2]이므로 [4,2,0]을 관측하면 총점 차이는 0점이어도 기준별 절대 오차의 합은 4점입니다.
+
+### 개발 도구 호환성
+
+React 19.2와 기존 Node.js 요구 사항 및 Workers Types 4 계열을 유지합니다. Vinext 1.2.0과 Vite RSC 플러그인 0.5.37을 함께 사용하고 Cloudflare 플러그인 1.42.0과 Wrangler 4.102.0의 버전을 맞췄습니다. Cloudflare 플러그인과 Miniflare의 ws, Miniflare의 undici, Satori의 fflate는 각 도구 범위에 한정해 패치했습니다. 향후 상위 패키지가 해당 버전을 포함할 때 개별 재정의를 제거하고 `npm ci`, `npm test`, `npm run check`, `npm run build`, `npm run build:sites`, `npm run build:preview`를 다시 확인합니다.
+
+`npm audit`과 `npm audit --omit=dev`를 따로 확인합니다. Drizzle Kit의 `@esbuild-kit/esm-loader`가 사용하는 구버전 esbuild에는 경고가 남습니다. 해당 도구는 esbuild 0.18 계열에 고정되어 있으므로 호환성 검증 없이 상위 버전을 강제하거나 Drizzle Kit를 다운그레이드하지 않습니다.
 
 ## 공급자 요청과 이용권
 

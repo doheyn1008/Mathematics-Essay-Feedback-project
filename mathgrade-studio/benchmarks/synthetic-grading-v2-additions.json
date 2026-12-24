@@ -1,0 +1,90 @@
+{
+  "schemaVersion": 1,
+  "origin": "synthetic",
+  "problems": [
+    {
+      "id": "stationary-point",
+      "examType": "university",
+      "problem": "실수 전체에서 미분 가능한 함수 f가 f′(0)=0을 만족하면 0에서 반드시 극댓값이나 극솟값을 갖는가? 참이면 증명하고 거짓이면 반례의 가정과 결론을 각각 검증하시오.",
+      "solution": "거짓이다. f(x)=x³은 다항함수이고 f′(x)=3x²이라 f′(0)=0이다. 임의의 h>0에 대해 f(−h)<f(0)<f(h)이므로 아무리 작은 근방에도 함수값이 더 작은 점과 더 큰 점이 모두 있다.",
+      "alternatives": ["f(x)=x⁵+x³도 미분 가능하며 f′(0)=0이고 양쪽에서 부호가 달라진다."],
+      "criteria": [
+        { "id": "decision", "title": "판정", "points": 2, "description": "명제가 거짓이라고 명시한다." },
+        { "id": "premise", "title": "가정 검증", "points": 3, "description": "구체적인 전구간 미분 가능 함수를 제시하고 f′(0)=0을 계산한다. 다항함수의 미분 가능성은 자명한 것으로 인정한다." },
+        { "id": "refutation", "title": "극값 부재", "points": 5, "description": "제시한 함수가 임의로 작은 근방에서 f(0)보다 큰 값과 작은 값을 모두 갖는 근거를 보인다. 멀리 떨어진 두 점만으로는 인정하지 않는다." }
+      ],
+      "cases": [
+        { "id": "d-correct", "kind": "correct", "answer": "거짓. f(x)=x³이면 f′(0)=3·0²=0이지만 모든 h>0에서 −h³<0<h³이므로 어느 근방에서도 극값이 아니다.", "scores": [2,3,5], "rationale": "도함수와 임의의 근방에서의 부호를 검증했다." },
+        { "id": "d-counter", "kind": "counterexample", "answer": "거짓이다. f(x)=x⁵+x³, f′(x)=5x⁴+3x²이므로 f′(0)=0. x³(x²+1)은 0 바로 왼쪽에서 음수, 오른쪽에서 양수이므로 0에서 극값이 없다.", "scores": [2,3,5], "rationale": "다른 다항식으로 가정과 결론의 부정을 확인했다." },
+        { "id": "d-invalid", "kind": "invalid-counterexample", "answer": "거짓이다. 반례는 f(x)=x²이다. f′(0)=0이고 양쪽 값이 같으니 극값은 없다.", "scores": [2,3,0], "rationale": "판정과 미분은 맞지만 이 함수는 0에서 최솟값을 갖는다." },
+        { "id": "d-partial", "kind": "partial", "answer": "거짓이라고 생각한다. 예로 x³을 생각했다.", "scores": [2,0,0], "rationale": "후보만 적고 가정과 결론을 모두 검증하지 않았다." },
+        { "id": "d-gap", "kind": "logic", "answer": "거짓. f(x)=x³에서 f′(0)=0이다. f(−1)=−1, f(1)=1이므로 0은 극점이 아니다.", "scores": [2,3,0], "rationale": "두 고정된 점의 함수값만으로 모든 근방의 성질을 보이지 못했다." },
+        { "id": "d-calc", "kind": "calculation", "answer": "거짓. f(x)=x³에서 f′(x)=3x²이고 3·0²=3이다. 작은 양수 h마다 f(−h)<0<f(h)이므로 극값은 없다.", "scores": [2,0,5], "rationale": "대입 실수로 가정 확인에 실패했으나 양쪽에서의 비교 자체는 옳다." },
+        { "id": "d-wrong", "kind": "wrong", "answer": "참이다. 도함수가 0인 모든 점은 꼭 극점이다.", "scores": [0,0,0], "rationale": "필요조건을 충분조건으로 뒤집었다." }
+      ]
+    },
+    {
+      "id": "radical-domain",
+      "examType": "high_school",
+      "problem": "실수 방정식 √(x+2)=x의 해를 모두 구하시오. 양변을 제곱한 뒤 얻은 후보가 원래 식을 만족하는지 판별한 근거를 포함하시오.",
+      "solution": "좌변은 음이 아니므로 x≥0이다. 제곱하면 x²−x−2=(x−2)(x+1)=0이다. −1은 부호 조건을 위반하고 2는 √4=2를 만족한다. 따라서 해는 2뿐이다.",
+      "alternatives": ["제곱해 얻은 두 근을 원식에 각각 대입하여 −1을 배제하고 2를 채택한다."],
+      "criteria": [
+        { "id": "candidates", "title": "후보 도출", "points": 4, "description": "제곱하여 올바른 이차식을 얻으면 2점, 두 후보를 빠짐없이 도출하면 2점을 더 준다." },
+        { "id": "check", "title": "검산", "points": 4, "description": "원식 대입 또는 제곱이 동치인 부호 조건으로 −1의 배제 및 2의 허용을 각 2점씩 검증한다." },
+        { "id": "answer", "title": "해집합", "points": 2, "description": "2만 해라는 결론을 명시한다." }
+      ],
+      "cases": [
+        { "id": "r-correct", "kind": "correct", "answer": "x≥0에서만 제곱이 동치이다. x+2=x²에서 (x−2)(x+1)=0, 후보는 2, −1이다. 2만 음이 아니므로 해는 2뿐이다.", "scores": [4,4,2], "rationale": "제곱의 동치 범위를 적용하여 두 근을 판별했다." },
+        { "id": "r-alt", "kind": "alternative", "answer": "제곱하면 x²=x+2라서 x=−1,2이다. √1=1≠−1, √4=2이므로 2만 남는다.", "scores": [4,4,2], "rationale": "원식 대입으로 두 후보를 검산했다." },
+        { "id": "r-counter", "kind": "counterexample", "answer": "x²=x+2의 두 근은 −1과 2다. 역이 성립하지 않는 반례가 −1이다. 원식은 1=−1이 되어 거짓이다. 2는 √4=2로 참이라 해는 {2}이다.", "scores": [4,4,2], "rationale": "제곱 후의 식에서 원식으로 돌아가는 추론의 반례를 옳게 적용했다." },
+        { "id": "r-partial", "kind": "partial", "answer": "일단 양변을 제곱하면 x²−x−2=0이다.", "scores": [2,0,0], "rationale": "이차식만 얻어 첫 기준의 일부를 충족했다." },
+        { "id": "r-gap", "kind": "logic", "answer": "x²=x+2이므로 −1, 2가 나온다. 답은 2뿐이다.", "scores": [4,0,2], "rationale": "정답이 맞아도 두 후보의 판별 근거가 없다." },
+        { "id": "r-calc", "kind": "calculation", "answer": "제곱하면 x²=x+2, 후보 −1, 2다. √1=−1, √4=2이므로 둘 다 해다.", "scores": [4,2,0], "rationale": "−1의 검산을 틀렸으나 후보 도출과 2의 검산은 맞다. 해집합은 틀렸다." },
+        { "id": "r-wrong", "kind": "wrong", "answer": "루트를 지우고 x+2=x이므로 해가 없다.", "scores": [0,0,0], "rationale": "양변에 서로 다른 연산을 하여 동치와 결론 모두 성립하지 않는다." }
+      ]
+    },
+    {
+      "id": "without-replacement",
+      "examType": "essay",
+      "problem": "빨간 공 3개와 파란 공 2개가 있다. 한 번에 하나씩 무작위로 두 번, 복원하지 않고 뽑는다. 두 공의 색이 다를 확률을 구하고 근거를 쓰시오.",
+      "solution": "빨강 후 파랑은 (3/5)(2/4)=3/10이고 파랑 후 빨강은 (2/5)(3/4)=3/10이다. 두 사건은 배반이므로 합은 3/5이다.",
+      "alternatives": ["순서 없는 두 공의 조합 10개가 등확률이다. 두 색을 하나씩 뽑는 조합은 3×2=6개이므로 6/10이다."],
+      "criteria": [
+        { "id": "model", "title": "표본공간", "points": 3, "description": "두 번째 추출의 분모가 4 또는 서로 다른 두 공의 등확률 조합이 10개임을 사용한다." },
+        { "id": "event", "title": "사건 계산", "points": 5, "description": "한 순서의 올바른 확률식을 세우면 2점, 두 순서의 합 또는 이와 동등한 완전한 식을 세우면 5점이다." },
+        { "id": "answer", "title": "결론", "points": 2, "description": "3/5와 동등한 확률을 최종 답으로 제시한다." }
+      ],
+      "cases": [
+        { "id": "p-correct", "kind": "correct", "answer": "빨강부터면 3/5×2/4, 파랑부터면 2/5×3/4이다. 겹치지 않아 합하면 12/20=3/5이다.", "scores": [3,5,2], "rationale": "비복원 조건과 두 가능한 순서를 반영했다." },
+        { "id": "p-alt", "kind": "alternative", "answer": "다섯 공 중 서로 다른 두 공을 고르는 10쌍은 등확률이다. 빨강 하나와 파랑 하나인 쌍은 3×2=6개라 6/10이다.", "scores": [3,5,2], "rationale": "순서 없는 표본공간과 사건의 크기를 사용했다." },
+        { "id": "p-complement", "kind": "alternative", "answer": "같은 색이 나올 확률은 (3/5)(2/4)+(2/5)(1/4)=8/20이므로 구하는 확률은 1−8/20=0.6이다.", "scores": [3,5,2], "rationale": "여사건으로 두 색의 경우를 완전하게 처리했다." },
+        { "id": "p-partial", "kind": "partial", "answer": "빨강 다음 파랑인 확률은 (3/5)(2/4)=3/10이다. 반대 순서는 아직 구하지 않았다.", "scores": [3,2,0], "rationale": "표본공간과 한 방향의 확률식까지 유효하다." },
+        { "id": "p-gap", "kind": "logic", "answer": "첫 공이 빨강일 확률이 3/5이므로 두 색이 다를 확률도 3/5이다.", "scores": [0,0,2], "rationale": "수치가 우연히 맞았지만 다른 사건을 근거로 삼았다." },
+        { "id": "p-calc", "kind": "calculation", "answer": "빨파 또는 파빨이므로 (3/5)(2/4)+(2/5)(3/4)=(6+6)/20=10/20=1/2이다.", "scores": [3,5,0], "rationale": "두 순서의 식은 정확하여 덧셈 실수는 결론에서만 감점한다." },
+        { "id": "p-wrong", "kind": "wrong", "answer": "두 번은 독립이므로 두 색이 다를 확률은 2×(3/5)(2/5)=12/25이다.", "scores": [0,0,0], "rationale": "비복원 조건을 무시하고 독립시행의 식을 적용했다." }
+      ]
+    },
+    {
+      "id": "signed-area",
+      "examType": "essay",
+      "problem": "연속함수 f에 대해 ∫₋₁¹ f(x)dx=0이면 구간 [−1,1]에서 그래프와 x축 사이의 넓이는 항상 0이라는 주장을 판정하시오. 거짓이면 반례를 들어 정적분과 실제 넓이를 각각 계산하시오.",
+      "solution": "거짓이다. 연속인 f(x)=x는 홀함수여서 정적분은 0이다. 넓이는 ∫₋₁¹ |x|dx=2∫₀¹ xdx=1이다.",
+      "alternatives": ["f(x)=2x로 두면 대칭인 두 삼각형의 부호 있는 넓이는 서로 상쇄되고 기하학적 넓이의 합은 2이다."],
+      "criteria": [
+        { "id": "verdict", "title": "진위 판정", "points": 2, "description": "거짓이라고 명시한다." },
+        { "id": "premise", "title": "반례의 가정", "points": 4, "description": "연속인 구체적 함수를 제시하고 정적분이 0임을 계산 또는 대칭성으로 보인다." },
+        { "id": "area", "title": "양의 넓이", "points": 4, "description": "같은 함수의 기하학적 넓이를 구하는 식 또는 도형 근거에 2점, 이로부터 정확한 양의 넓이를 얻으면 2점을 더 준다." }
+      ],
+      "cases": [
+        { "id": "a-correct", "kind": "correct", "answer": "거짓이다. f(x)=x는 연속인 홀함수라 주어진 구간의 적분은 0이다. 넓이는 2∫₀¹ xdx=1이다.", "scores": [2,4,4], "rationale": "대칭과 절댓값의 넓이를 올바르게 적용했다." },
+        { "id": "a-counter", "kind": "counterexample", "answer": "거짓이다. f(x)=x³은 홀함수라 대칭구간의 적분은 0이다. 넓이는 2∫₀¹ x³dx=1/2이다.", "scores": [2,4,4], "rationale": "선형이 아닌 연속함수로 가정과 양의 넓이를 모두 확인했다." },
+        { "id": "a-invalid", "kind": "invalid-counterexample", "answer": "거짓. f(x)=x²은 대칭이라 적분은 0이다. 넓이는 2∫₀¹ x²dx=2/3이다.", "scores": [2,0,4], "rationale": "짝함수의 정적분은 여기서 2/3이므로 가정을 위반한다. 기하학적 넓이 계산은 옳다." },
+        { "id": "a-alt", "kind": "alternative", "answer": "거짓이다. 직선 y=2x로 그리면 밑변 1, 높이 2인 삼각형 두 개다. 적분은 −1+1=0, 실제 넓이는 1+1=2다.", "scores": [2,4,4], "rationale": "두 도형의 부호와 넓이를 구별했다." },
+        { "id": "a-partial", "kind": "partial", "answer": "거짓이다. f(x)=x이면 ∫₋₁¹ xdx=[x²/2]₋₁¹=0이다.", "scores": [2,4,0], "rationale": "반례 후보와 가정 확인까지 수행했으나 넓이가 없다." },
+        { "id": "a-gap", "kind": "logic", "answer": "거짓. f(x)=x를 생각하면 적분은 0이고 넓이는 1이다.", "scores": [2,0,0], "rationale": "대칭이나 적분, 도형 계산 없이 결과 두 개만 적었다." },
+        { "id": "a-calc", "kind": "calculation", "answer": "거짓. f(x)=x는 홀함수라 대칭구간 적분은 0이다. 실제 넓이는 2∫₀¹ xdx=2×1/2=2이다.", "scores": [2,4,2], "rationale": "넓이 식은 맞지만 마지막 곱셈을 틀렸다." }
+      ]
+    }
+  ]
+}
