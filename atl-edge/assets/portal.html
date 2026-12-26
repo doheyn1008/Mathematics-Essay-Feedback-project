@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ATL · AI Trading Lab</title>
+  <link rel="stylesheet" href="/static/portal.css">
+  <link rel="stylesheet" href="/static/performance.css">
+  <script defer src="/static/performance.js"></script>
+  <link rel="stylesheet" href="/static/activity.css">
+  <script defer src="/static/activity.js"></script>
+  <script defer src="/static/portal.js"></script>
+  <script defer src="/static/public.js"></script>
+</head>
+<body data-view="portal">
+  <a class="skip" href="#content">본문으로 이동</a>
+  <header class="mast">
+    <div class="frame top">
+      <a class="wordmark" href="/" aria-label="ATL 공개 홈">
+        <svg viewBox="0 0 36 32" width="35" height="32" aria-hidden="true">
+          <path fill="#63adff" d="M1 28 15 4h7L8 28zm12 0L24 9l4 7-7 12z"/>
+          <path fill="currentColor" d="M25 28l5-9 5 9z"/>
+        </svg>
+        ATL <span>AI Trading Lab</span>
+      </a>
+      <div id="actions"><a href="/admin">관리자</a></div>
+      <nav id="nav" aria-label="주 메뉴"></nav>
+    </div>
+  </header>
+  <main class="frame" id="content">
+    <div class="heading">
+      <div><h1 id="title"></h1><p id="sub"></p></div>
+      <div class="meta"><span id="stamp"></span><button id="refresh" aria-label="새로고침" title="새로고침"></button></div>
+    </div>
+    <div id="notice" role="status" hidden></div>
+    <div id="result" aria-busy="true"><p class="panel muted">기록을 불러오는 중입니다.</p></div>
+    <noscript>이 대시보드에는 자바스크립트가 필요합니다.</noscript>
+  </main>
+  <footer class="frame"><strong>ATL</strong> AI Trading Lab <span>모의투자 연구용 · 실제 자금을 사용하지 않습니다.</span></footer>
+</body>
+</html>

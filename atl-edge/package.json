@@ -1,0 +1,14 @@
+{
+  "name": "atl-read-edge",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.13.0" },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "demo": "node tests/demo.mjs",
+    "deploy:check": "node scripts/release.mjs check",
+    "stage": "node scripts/release.mjs stage",
+    "switch": "node scripts/release.mjs switch",
+    "rollback": "node scripts/release.mjs rollback"
+  }
+}

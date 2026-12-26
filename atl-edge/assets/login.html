@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ATL · AI Trading Lab</title>
+  <link rel="stylesheet" href="/static/portal.css">
+  <link rel="stylesheet" href="/static/access.css">
+  <script defer src="/static/portal.js"></script>
+  <script defer src="/static/access.js"></script>
+</head>
+<body data-view="login">
+  <a class="skip" href="#content">본문으로 이동</a>
+  <header class="mast">
+    <div class="frame top">
+      <a class="wordmark" href="/" aria-label="ATL 홈">
+        <svg viewBox="0 0 36 32" width="35" height="32" aria-hidden="true">
+          <path fill="#63adff" d="M1 28 15 4h7L8 28zm12 0L24 9l4 7-7 12z"/>
+          <path fill="currentColor" d="M25 28l5-9 5 9z"/>
+        </svg>
+        ATL <span>AI Trading Lab</span>
+      </a>
+      <div id="actions"></div>
+      <nav id="nav" aria-label="주 메뉴"></nav>
+    </div>
+  </header>
+  <main class="frame" id="content">
+    <section class="panel entry">
+      <div class="entry-icon" aria-hidden="true"></div>
+      <h1>관리자 로그인</h1>
+      <p>모의투자 원장과 내부 기록은 소유자만 확인할 수 있습니다.</p>
+      <form id="access-form" method="post" action="/api/session">
+        <label for="code">접근 코드</label>
+        <input id="code" type="password" inputmode="numeric" autocomplete="current-password" pattern="[0-9]{32}" minlength="32" maxlength="32" aria-label="관리자 접근 코드 32자리" required autofocus>
+        <button type="submit">관리자 화면 열기</button>
+        <div id="notice" role="alert" hidden></div>
+      </form>
+      <p>로그인은 최대 24시간 유지됩니다. 공용 기기에서는 사용 후 로그아웃하세요.</p>
+      <a id="public-link" href="/" hidden>공개 대시보드로 돌아가기</a>
+    </section>
+    <noscript>이 대시보드에는 자바스크립트가 필요합니다.</noscript>
+  </main>
+  <footer class="frame"><strong>ATL</strong> AI Trading Lab <span>모의투자 연구용 · 실제 자금을 사용하지 않습니다.</span></footer>
+</body>
+</html>

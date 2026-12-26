@@ -1,0 +1,5 @@
+# Names only. Use Workers secrets for real keys, never expose them in assets or QED.
+ATL_PUBLIC_PUSH_KEY=
+ATL_ADMIN_PUSH_KEY=
+ATL_LOGIN_PEPPER=
+ATL_OWNER_VERIFIER=

@@ -1,0 +1,13 @@
+.wrangler/
+miniflare-*/
+.dev.vars*
+!.dev.vars.example
+wrangler.release.json
+wrangler.rollback.json
+*.local.json
+*.tmp
+test-state/
+*.pack
+history.json
+history-inventory.json
+history-plan.json

@@ -1,0 +1,94 @@
+.ow {display:grid;grid-template-columns:minmax(0,1fr);gap:16px;font-size:14px;font-variant-numeric:tabular-nums}
+.ow [hidden],.ow-status:empty{display:none!important}
+.ow .panel{margin:0;min-width:0}
+.ow p {margin:0}
+.ow-metrics {display:grid;grid-template-columns:1fr 1.5fr 1fr 1fr;gap:16px}
+.ow-metrics>div:not(:first-child) {border-left:1px solid var(--line);padding-left:24px}
+.ow-label,.ow-check,.ow-more {font-size:12px;color:var(--muted);font-weight:500}
+.ow-metrics strong {display:block;font-size:clamp(18px,2vw,24px);margin-top:5px;letter-spacing:-.03em}
+.ow-metrics>div:first-child strong,.ow-tag {color:var(--blue)}
+.ow-row,.ow-controls {display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.ow-btn,.ow-filter,.ow-search {color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:8px;font:inherit;min-height:36px;padding:6px 11px}
+.ow-filter,.ow-btn {font-size:13px;cursor:pointer;white-space:nowrap}
+.ow-sort {display:none}
+.ow-btn:hover:enabled,.ow-filter:hover {background:var(--soft);border-color:var(--blue);color:var(--blue)}
+.ow-btn:disabled {opacity:.55;cursor:default}
+.ow-zone {font-size:12px;margin-right:auto;margin-left:6px}
+.ow-search {min-width:100px;width:min(45vw,320px);padding-inline:13px}
+.ow-search::placeholder {color:var(--muted)}
+.ow-row h2 {font-size:18px;letter-spacing:-.025em;line-height:1.45;margin:0 auto 0 0}
+.ow-tag {display:inline-block;font-size:12px;vertical-align:2px;margin-left:9px;background:var(--soft);border-radius:6px;padding:2px 7px}
+.ow .ow-note {font-size:13px;line-height:1.55;margin-top:6px}
+.ow .ow-empty {color:var(--muted);padding:18px 0 4px;border-top:1px solid var(--line)}
+.ow-warning,.ow-status {color:var(--text);background:var(--soft);padding:12px;border-radius:8px}
+.ow-table {overflow:auto;max-width:100%;margin-top:14px}
+.ow-table table {width:100%;border-collapse:collapse;border-spacing:0}
+.ow-table th {background:var(--soft);color:var(--muted);font-weight:600;text-align:left}
+.ow-table th:first-child {border-radius:7px 0 0 7px}
+.ow-table th:last-child {border-radius:0 7px 7px 0}
+.ow-table th,.ow-table td {padding:10px 9px;line-height:1.55;overflow-wrap:anywhere;vertical-align:middle}
+.ow-table th,.ow-table .ow-num {white-space:nowrap}
+.ow-table th .ow-btn {min-height:20px;border:0;background:none;padding:0;font-weight:inherit;font-size:12px}
+.ow-table tbody tr:not(:first-child)>td {border-top:1px solid var(--line)}
+.ow-table tbody tr:hover {background:var(--soft)}
+.ow-table .ow-check,.ow-table .ow-more {width:40px;text-align:center}
+.ow-check input {cursor:pointer;accent-color:var(--blue);width:16px;height:16px;vertical-align:middle}
+.ow-more .ow-btn {font-size:12px;color:var(--blue);border:0;min-height:30px;background:transparent;padding:3px 6px}
+.ow-detail {background:var(--soft)}
+.ow-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:12px;padding:6px}
+.ow-field {font-size:13px;min-width:0;overflow-wrap:anywhere}
+.ow-field .ow-label {display:block;margin-bottom:3px}
+.ow-field .ow-field {margin-top:5px;border-left:2px solid var(--line);padding-left:9px}
+.fleet {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(400px,100%),1fr));align-items:start;gap:16px}
+.fleet-card .market {font-size:13px;color:var(--muted)}
+.fleet-card .fleet-on {color:var(--text)}
+.fleet-on::before {background:#08a37c}
+.fleet-state {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:14px 0}
+.fleet-state .ow-tag {margin:0}
+.fleet-state .muted {margin-left:auto;font-size:13px}
+.fleet-load {margin-block:16px}
+.fleet-load .muted {font-size:12px}
+.fleet-load progress {display:block;width:100%;height:7px;accent-color:var(--blue);margin:6px 0}
+.fleet-jobs {background:var(--soft);border-radius:8px;padding:10px;font-size:13px}
+.fleet-summary,.fleet-jobs-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.fleet-summary {margin:18px 0}
+.fleet-jobs-grid {grid-template-columns:repeat(6,minmax(0,1fr))}
+.fleet-summary .ow-field>div,.fleet-jobs-grid .ow-field>div {font-size:16px;font-weight:650;letter-spacing:-.03em}
+.fleet-jobs-grid .ow-field>div {font-size:20px}
+.fleet-jobs-grid .ow-field:first-child>div,.fleet-card summary {color:var(--blue)}
+.fleet-card details {padding-top:12px;margin-top:8px;border-top:1px solid var(--line)}
+.fleet-card summary {font-size:13px;font-weight:600}
+.fleet-card .ow-grid {grid-template-columns:repeat(2,minmax(0,1fr));padding:12px 0 0}
+.fleet-history {margin-top:16px;font-size:12px;max-height:132px;overflow:auto}
+.fleet-history h3 {font-size:13px;margin-bottom:6px}
+@media(max-width:900px){
+ .fleet-jobs-grid {grid-template-columns:repeat(3,minmax(0,1fr))}
+ .fleet-jobs-grid .ow-field>div,.fleet-summary .ow-field>div {font-size:14px}
+ .ow-metrics {grid-template-columns:1fr 1.6fr}
+ .ow-metrics>div:nth-child(3) {border:none;padding:0}
+ .ow-table table,.ow-table tbody,.ow-table .ow-detail,.ow-detail td {display:block}
+ .ow-table thead {display:none}
+ .ow-sort {display:block}
+ .ow-row .ow-filter {min-width:0;flex:1 1 90px;padding-inline:7px}
+ .ow-row .ow-btn {padding-inline:8px}
+ .ow-table tbody tr:not(.ow-detail){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-top:1px solid var(--line);padding:12px 0;align-items:center}
+ .ow-table tbody tr:not(:first-child)>td{border:none}
+ .ow-table td {padding:6px 5px;white-space:normal}
+ .ow-table td[data-key]::before {display:block;content:attr(data-key);color:var(--muted);font-size:11px;margin-bottom:3px}
+ .ow-table td[data-key]:nth-child(n+8){display:none}
+ .ow-table .ow-check {order:5;text-align:left;width:auto}
+ .ow-check::after {content:" 비교"}
+ .ow-table .ow-more {order:6;width:auto;text-align:right}
+ .ow-more .ow-btn {padding:7px 10px;background:var(--soft)}
+ .ow-controls {gap:6px}
+ .ow-search {flex:1}
+ .ow-row h2 {flex-basis:100%}
+}
+@media(max-width:520px){
+ .ow-metrics {gap:10px}
+ .ow-metrics strong {font-size:16px}
+ .ow-metrics>div:not(:first-child) {padding-left:10px}
+ .ow-metrics>div:nth-child(3) {padding:0}
+ .ow-zone {width:100%;margin-left:0;order:10}
+ .ow .panel {padding:14px}
+}
