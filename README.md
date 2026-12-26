@@ -2,6 +2,8 @@
 
 수학 시험과 손글씨 답안을 제출하고 첨삭 기록을 관리하는 앱입니다. **운영 앱은 `mathgrade-studio/` 하나입니다.** Cloudflare Workers + D1 + R2를 사용합니다.
 
+[ATL 조회 전용 Worker](atl-edge/README.md)는 별도 이전 후보입니다. 현재 루트 명령과 수리논술 앱의 로그인·배포·데이터 경로를 공유하지 않습니다.
+
 ## 로컬 실행과 검증
 
 Node.js 22.13 이상을 사용합니다. CI는 Node.js 24에서 실행합니다.

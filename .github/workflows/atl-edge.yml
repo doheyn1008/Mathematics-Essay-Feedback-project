@@ -1,0 +1,25 @@
+name: ATL isolated reader
+on:
+  pull_request:
+    branches: [main]
+    paths: ['atl-edge/**', '.github/workflows/atl-edge.yml', 'mathgrade-studio/package-lock.json']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: mathgrade-studio/package-lock.json
+      - run: npm --prefix mathgrade-studio ci --ignore-scripts
+      - run: npm --prefix atl-edge test
+      - run: npm --prefix atl-edge run deploy:check
+      - run: npm --prefix atl-edge run switch
+      - run: npm --prefix atl-edge run rollback
