@@ -125,7 +125,7 @@ async function paginate(bucket, data, venue, page) {
   delete data._history;
 }
 
-function verifyPage(key, page, at) {
+export function verifyPage(key, page, at) {
   const match = adminPage.exec(key);
   check(match && sections.includes(match[1]) && (match[1] !== "workers" || key === "workers/all/1"));
   if (page === null) return;
@@ -159,7 +159,7 @@ function verifyPage(key, page, at) {
 
 // One atomic R2 object. Immutable byte slices for untouched pages are copied without
 // parsing the complete private ledger. A read needs only the index and one page.
-function readIndex(raw, size) {
+export function readIndex(raw, size) {
   const length = new DataView(raw.buffer, raw.byteOffset, raw.byteLength).getUint32(0);
   check(length > 0 && length <= INDEX - 4,503);
   const map = parse(raw.subarray(4, 4+length));
@@ -172,7 +172,7 @@ function readIndex(raw, size) {
   return map;
 }
 
-function applyAdmin(previousBytes, changes, at, checksum) {
+export function applyAdmin(previousBytes, changes, at, checksum) {
   const pages = new Map();
   if (previousBytes) {
     const old = readIndex(previousBytes, previousBytes.length);

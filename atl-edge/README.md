@@ -71,4 +71,4 @@ npm --prefix atl-edge run demo
 
 ATL Python 의존성을 준비한 로컬 개발 환경에서는 `node atl-edge/tests/contract.mjs ../AI-Trading-Lab`으로 실제 발행 직렬화·서명과 Worker 수신을 대조한다. 마지막 인수는 `src/edge_export.py`가 포함된 체크아웃이다. 가상 환경을 활성화하거나 `PYTHON`에 해당 인터프리터 경로를 지정한다. 임시 디렉터리, 합성 주문과 새 시험용 키로 공개·관리자·이력 채널을 실행한다. 외부 전송은 없다.
 
-[비용과 합성 시험](verification.md) 및 [전환·복구 절차](release.md)를 확인한다.
+[비용과 합성 시험](verification.md), [전환·복구 절차](release.md), [이력 보존 검토와 누락 복구](retention.md)를 확인한다.

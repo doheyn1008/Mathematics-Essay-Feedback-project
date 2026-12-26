@@ -7,3 +7,7 @@ wrangler.rollback.json
 *.local.json
 *.tmp
 test-state/
+*.pack
+history.json
+history-inventory.json
+history-plan.json
