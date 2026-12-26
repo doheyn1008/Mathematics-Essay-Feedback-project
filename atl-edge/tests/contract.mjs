@@ -33,7 +33,12 @@ with tempfile.TemporaryDirectory() as directory, chdir(directory):
         for venue in (None,"XNYS","XKRX"):
             owners[f"{section}/{venue or 'all'}/1"]=build_owner(None,now,section,root=work,venue=venue)
     owners["workers/all/1"]={**admin_snapshot(),"section":"workers","as_of":now.isoformat()}
-    records=[]
+    body=exporter.encode([{"주문 시각":now.isoformat(),"계좌":"XNYS · 합성", "종목":"TEST",
+        "구분":"BUY","수량":1,"체결가":2,"상태":"FILLED","실현손익":None,"상세":{"fee":0.25}}])
+    headers=exporter.sign("history",body,keys["admin"])
+    digest=headers["X-ATL-Digest"]
+    records=[{"scope":"history/"+digest,"body":body.decode(),"headers":headers}]
+    owners["portfolio/all/1"]["_history"]={"total":1,"size":128,"chunks":[digest]}
     for scope,values in (("public",public),("admin",owners)):
         previous={}
         for second in (0,1):
@@ -51,7 +56,7 @@ const {mf,call}=await fixture(undefined,keys);
 try {
   for(const {scope,headers,body} of data) {
     const reply=await call("/_atl/"+scope,{method:"PUT",headers,body});
-    console.log(scope, Buffer.byteLength(body),"bytes",reply.status);
+    console.log(scope.split("/")[0], Buffer.byteLength(body),"bytes",reply.status);
     assert.equal(reply.status,204);
   }
   const session=await call("/api/session",{method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
@@ -59,7 +64,12 @@ try {
   const token=session.headers.get("Set-Cookie").split(";")[0];
   for(const section of sections) {
     const result=await call("/api/admin/"+section,{headers:{Cookie:token}});
-    assert.equal((await result.json()).section,section);
+    const view=await result.json();
+    assert.equal(view.section,section);
+    if(section==="portfolio") {
+      assert.equal(view._history,undefined);
+      assert.equal(view.groups.at(-1).rows[0].종목,"TEST");
+    }
   }
   assert.equal((await call("/api/public/snapshot")).status,200);
 } finally { await mf.dispose(); }

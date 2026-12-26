@@ -23,6 +23,11 @@ async function route(request, env, ctx) {
   const local = env.ATL_LOCAL_TEST === "1" && ["127.0.0.1","localhost"].includes(url.hostname);
   if (!local && url.origin !== "https://atl.qed.it.kr") return empty(404);
   if (url.search && !adminAPI.has(path)) return empty(400);
+  const history = /^\/_atl\/history\/([0-9a-f]{64})$/.exec(path);
+  if (history) {
+    if (request.method !== "PUT") return empty(405);
+    return publish(request,env,"history",history[1]);
+  }
   if (path === "/_atl/public" || path === "/_atl/admin") {
     if (request.method !== "PUT") return empty(405);
     return publish(request,env,path.slice(6));

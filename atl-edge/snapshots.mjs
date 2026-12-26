@@ -45,6 +45,7 @@ function checkPrivate(value, depth=0) {
     for (const item of value) checkPrivate(item,depth+1);
   } else if (object(value)) {
     for (const key of Object.keys(value)) {
+      check(key !== "_history" || depth === 0);
       check(!/^(?:__proto__|constructor|prototype)$|(?:^|[_-])(?:token|cookie|password|passwd|authorization|credential|secret|session|prompt|api[_-]?key)(?:$|[_-])/i.test(key));
       checkPrivate(value[key],depth+1);
     }
@@ -52,6 +53,76 @@ function checkPrivate(value, depth=0) {
   else if (typeof value === "string") {
     check(!/(?:bearer\s|(?:api|access|private|secret)[_ -]?(?:key|code|token)|password|authorization|session[_ -]?(?:id|token|cookie)|cookie\s*[:=]|(?:token|토큰|암호)\s*[:=]|(?:gh[pousr]_|github_pat_|sk-|AIza|gsk_|eyJ)[\w.-]{6,}|:\/\/[^\s]*[@?])/i.test(value));
   }
+}
+
+const chunkSize = 128;
+const chunkLimit = 256 * 1024;
+const pageRows = 40;
+const transaction = ["주문 시각","계좌","종목","구분","수량","체결가","상태","실현손익","상세"];
+const detail = new Set(["fee","sell_tax","currency","price_source","reason"]);
+const scalar = v => v === null || ["string","number","boolean"].includes(typeof v);
+
+function checkRows(rows, venue="all", previous="") {
+  check(Array.isArray(rows) && rows.length > 0 && rows.length <= chunkSize);
+  checkPrivate(rows);
+  for (const row of rows) {
+    check(exact(row,transaction) && typeof row.계좌 === "string" && /^(XNYS|XKRX) · .+/.test(row.계좌) &&
+      (venue === "all" || row.계좌.startsWith(venue)) &&
+      transaction.every(k => k === "상세" || scalar(row[k])) &&
+      object(row.상세) && Object.entries(row.상세).every(([k,v]) => detail.has(k) && scalar(v)));
+    const stamp = canonical(row["주문 시각"]);
+    check(stamp >= previous);
+    previous = stamp;
+  }
+  return previous;
+}
+
+function checkManifest(page) {
+  const m = page._history;
+  check(exact(m,["total","chunks","size"]) && m.size === chunkSize &&
+    Number.isSafeInteger(m.total) && m.total >= 0 && m.total <= chunkSize*1024 &&
+    Array.isArray(m.chunks) && m.chunks.length === Math.ceil(m.total/chunkSize) && m.chunks.every(isKey));
+  const last = page.groups.at(-1);
+  check(last?.title === "주문과 체결 이력" && !last.rows.length &&
+    !page.groups.slice(0,-1).some(g => g.title === last.title));
+}
+
+async function chunk(bucket, id) {
+  const object = await bucket.get("history/v1/"+id);
+  check(object && object.size <= chunkLimit,503);
+  const bytes = new Uint8Array(await object.arrayBuffer());
+  check(await digest(bytes) === id,503);
+  return bytes;
+}
+
+async function insertChunk(bucket, id, bytes) {
+  checkRows(parse(bytes));
+  const result = await bucket.put("history/v1/"+id,bytes,{onlyIf:{etagDoesNotMatch:"*"}});
+  if (!result) await chunk(bucket,id); // retry only succeeds for identical stored bytes
+  return empty(204);
+}
+
+async function paginate(bucket, data, venue, page) {
+  const {total,chunks} = data._history;
+  const end = total - (page - 1) * pageRows;
+  check(end > 0 || page === 1,404);
+  const start = Math.max(0,end - pageRows);
+  const first = Math.floor(start/chunkSize);
+  const rows = [];
+  let stamp = "";
+  // Only the one or two overlapping chunks can be touched by this request.
+  for (let i = first; i*chunkSize < end; i++) {
+    try {
+      const part = parse(await chunk(bucket,chunks[i]));
+      stamp = checkRows(part,venue,stamp);
+      check(part.length === Math.min(chunkSize,total - i*chunkSize));
+      rows.push(...part);
+    } catch { throw empty(503); }
+  }
+  data.groups.at(-1).rows = rows.slice(start-first*chunkSize,end-first*chunkSize).reverse();
+  data.page = page;
+  data.more = start > 0;
+  delete data._history;
 }
 
 function verifyPage(key, page, at) {
@@ -71,12 +142,19 @@ function verifyPage(key, page, at) {
     }
     return;
   }
-  check(exact(page, ["section","as_of","page","more","groups","kpis","warnings"]) &&
+  const history = Object.hasOwn(page,"_history");
+  const fields = ["section","as_of","page","more","groups","kpis","warnings"];
+  if (history) {
+    check(match[1] === "portfolio" && match[3] === "1");
+    fields.push("_history");
+  }
+  check(exact(page, fields) &&
     page.page === Number(match[3]) && typeof page.more === "boolean" &&
     object(page.kpis) && Array.isArray(page.warnings) && Array.isArray(page.groups));
   for (const group of page.groups) {
     check(object(group) && typeof group.title === "string" && Array.isArray(group.rows) && group.rows.every(object));
   }
+  if (history) checkManifest(page);
 }
 
 // One atomic R2 object. Immutable byte slices for untouched pages are copied without
@@ -98,21 +176,24 @@ function applyAdmin(previousBytes, changes, at, checksum) {
   const pages = new Map();
   if (previousBytes) {
     const old = readIndex(previousBytes, previousBytes.length);
-    for (const [key,[offset,length,asOf]] of Object.entries(old)) {
-      pages.set(key, [previousBytes.subarray(offset,offset + length),asOf]);
+    for (const [key,[offset,length,asOf,history]] of Object.entries(old)) {
+      pages.set(key, [previousBytes.subarray(offset,offset + length),asOf,history]);
     }
   }
   for (const [key,page] of Object.entries(changes)) {
     verifyPage(key,page,at);
     if (page === null) pages.delete(key);
-    else pages.set(key, [encode(JSON.stringify(page)),page.as_of]);
+    else pages.set(key, [encode(JSON.stringify(page)),page.as_of,!!page._history]);
   }
   check(sections.every(section => pages.has(section+"/all/1")));
   check(pages.size <= 1024,413);
   const packed = Object.create(null);
   let end = INDEX;
-  for (const [key,[body,asOf]] of pages) {
+  for (const [key,[body,asOf,history]] of pages) {
+    const [section,venue,page] = key.split("/");
+    if (section === "portfolio" && page !== "1") check(!pages.get("portfolio/"+venue+"/1")?.[2]);
     packed[key] = [end, body.length, asOf];
+    if (history) packed[key].push(true);
     end += body.length;
   }
   check(end <= 2 * MiB + INDEX,413);
@@ -127,16 +208,18 @@ function applyAdmin(previousBytes, changes, at, checksum) {
   return out;
 }
 
-export async function publish(request, env, scope) {
-  const admin = scope === "admin";
+export async function publish(request, env, scope, chunkId) {
+  const admin = scope === "admin" || scope === "history";
   const secret = admin ? env.ATL_ADMIN_PUSH_KEY : env.ATL_PUBLIC_PUSH_KEY;
   const checksum = request.headers.get("X-ATL-Digest");
   const signature = request.headers.get("X-ATL-Signature");
   check([env.ATL_PUBLIC_PUSH_KEY,env.ATL_ADMIN_PUSH_KEY].every(isKey) &&
     env.ATL_PUBLIC_PUSH_KEY !== env.ATL_ADMIN_PUSH_KEY && isKey(checksum) &&
     await verified(secret, signature, "atl-v1:" + scope + ":" + checksum),403);
-  const bytes = await readBody(request,(admin ? 2 : 1) * MiB);
+  if (scope === "history") check(chunkId === checksum,403);
+  const bytes = await readBody(request,scope === "history" ? chunkLimit : (admin ? 2 : 1) * MiB);
   check(await digest(bytes) === checksum,403);
+  if (scope === "history") return insertChunk(env.ATL_ADMIN,checksum,bytes);
   const update = parse(bytes);
   check(exact(update,["generated_at","base","changes"]) && object(update.changes));
   const stamp = canonical(update.generated_at);
@@ -177,8 +260,10 @@ export async function adminRead(request, env, section, query) {
     const obj = await env.ATL_ADMIN.get(adminKey,{range:{offset:0,length:INDEX}});
     check(obj && obj.size <= INDEX + 2*MiB,503);
     const map = readIndex(new Uint8Array(await obj.arrayBuffer()),obj.size);
-    check(Object.hasOwn(map,lookup),404);
-    const [offset,length] = map[lookup];
+    const manifest = "portfolio/" + venue + "/1";
+    const key = section === "portfolio" && map[manifest]?.[3] ? manifest : lookup;
+    check(Object.hasOwn(map,key),404);
+    const [offset,length] = map[key];
     const item = await env.ATL_ADMIN.get(adminKey, {
       range:{offset,length}, onlyIf:{etagMatches:obj.etag},
     });
@@ -189,8 +274,10 @@ export async function adminRead(request, env, section, query) {
     const age = Date.now() - Date.parse(generated);
     const headers = {...noStore,"Content-Type":"application/json; charset=utf-8",
       "X-ATL-Synced-At":obj.uploaded.toISOString(),"X-ATL-Stale": age >= lifetime ? "1" : "0"};
-    if (request.method === "HEAD") return new Response(null,{headers});
     const data = await item.json();
+    if (map[key][3]) await paginate(env.ATL_ADMIN,data,venue,Number(page));
+    check(!Object.hasOwn(data,"_history"),503);
+    if (request.method === "HEAD") return new Response(null,{headers});
     data.as_of = generated;
     if (section === "workers") {
       for (const worker of data.workers) {

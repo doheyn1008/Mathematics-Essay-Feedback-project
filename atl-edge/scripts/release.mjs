@@ -2,6 +2,7 @@
 import {spawnSync} from "node:child_process";
 import {readFileSync,writeFileSync,unlinkSync} from "node:fs";
 import {fileURLToPath} from "node:url";
+import {preflight} from "./preflight.mjs";
 
 const cwd=fileURLToPath(new URL("../",import.meta.url));
 const cli=fileURLToPath(new URL("../../mathgrade-studio/node_modules/wrangler/bin/wrangler.js",import.meta.url));
@@ -15,16 +16,13 @@ const config=JSON.parse(readFileSync(cwd+"wrangler.json","utf8"));
 const prior=process.env.ATL_ROLLBACK_VERSION;
 if (config.name!=="atl-read-edge" || config.workers_dev || config.preview_urls || config.routes ||
   config.d1_databases.length!==1 || config.d1_databases[0].database_name!=="atl-read-auth" ||
+  config.d1_databases[0].binding!=="ATL_AUTH" || config.d1_databases[0].migrations_dir!=="migrations" ||
+  config.r2_buckets.map(b=>b.binding).join(",")!=="ATL_PUBLIC,ATL_ADMIN" ||
   config.r2_buckets.map(b=>b.bucket_name).join(",")!=="atl-edge-public,atl-edge-private")
   exit("Unexpected release bindings");
 if (apply) {
   if (process.env.ATL_RELEASE_APPROVED!==action+":atl.qed.it.kr") exit("Separate release approval required");
-  const authId=process.env.ATL_AUTH_D1_ID;
-  const qed=JSON.parse(readFileSync(cwd+"../mathgrade-studio/wrangler.json","utf8"));
-  if (!id.test(authId) || authId.startsWith("00000000-") ||
-    qed.d1_databases.some(d=>d.database_id.toLowerCase()===authId.toLowerCase()))
-    exit("Supply the dedicated, non-QED ATL Auth D1 UUID");
-  config.d1_databases[0].database_id=authId;
+  config.d1_databases[0].database_id=await preflight(action,process.env);
 }
 const run=(...args)=>{
   const result=spawnSync(process.execPath,[cli,...args],{
